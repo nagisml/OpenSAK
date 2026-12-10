@@ -152,6 +152,10 @@ A Lua macro can download web pages or files (`opensak.get_url()`). A macro only 
 OpenSAK checks the shared macro repository, OpenSAK-Macros on GitHub, for new versions of the macros you installed from it. It downloads the repository's macro list, `index.json` (from `raw.githubusercontent.com/OpenSAK-Org/OpenSAK-Macros`), at most once a day at startup, and whenever you click **Check for updates** or open **Browse** in the Macro manager. This is a plain download: nothing about your local macros is sent; OpenSAK compares the list with your macros on your own device. The request includes what any web request does, such as your IP address. Nothing is installed without asking: only when you click **Install** or **Update** does OpenSAK download that macro's files from the same repository, and checks each against the size and checksum in the list before saving it. To turn the startup check off, clear **Settings → Advanced → Check for macro updates at startup (once a day)**; the Macro manager then only checks when you click **Check for updates**. GitHub's privacy statement applies:
 https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
 
+### 5.7 AI assistants (`opensak mcp`)
+
+`opensak mcp` lets an AI assistant you set up yourself (such as Claude Desktop, Claude Code or VS Code) read your OpenSAK databases through the Model Context Protocol. OpenSAK only does this when you configure the assistant to start it; it is never started by OpenSAK itself. OpenSAK sends nothing over the internet for it: the assistant runs `opensak mcp` on your computer and talks to it over a local pipe. But the data the assistant asks for — cache listings, coordinates, logs, your finds, notes and corrected coordinates — becomes part of your conversation with the assistant, and is processed by the assistant's AI provider under that provider's own privacy policy. Only with `--allow-write` can the assistant change your databases (corrected coordinates, user notes, user flags). To stop it, remove OpenSAK from the assistant's MCP configuration.
+
 ---
 
 ## 6. Your Rights and Data Control

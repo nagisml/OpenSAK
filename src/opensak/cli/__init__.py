@@ -16,6 +16,7 @@ OS's own tools (Task Scheduler, cron, systemd timers, launchd):
     opensak db list
     opensak db backup <name> [--out DIR]
     opensak db check <name>
+    opensak mcp [--db "My Caches"] [--allow-write] [--wait SECONDS]
 
 The choice is made in entry() (run.py and the `opensak` console script),
 before anything imports QtWidgets or opensak.gui: a headless run needs no
@@ -48,7 +49,7 @@ from pathlib import Path
 from typing import Optional
 
 # First arguments that select a headless command.
-COMMANDS = ("import", "run", "export", "db")
+COMMANDS = ("import", "run", "export", "db", "mcp")
 
 # The Windows console program and the windowed program next to it (opensak.spec).
 CLI_EXE = "opensak-cli.exe"
@@ -237,6 +238,23 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run the integrity check on a database. The exit code is "
                     "not 0 if the check fails.")
     check.add_argument("name", metavar="NAME|PATH", help=f"the database to check: {db_help}")
+
+    mcp = commands.add_parser(
+        "mcp", parents=[wait], help="serve the databases to AI assistants (MCP)",
+        description="Run as a Model Context Protocol server on stdin/stdout, "
+                    "for an MCP client (an AI assistant) that starts it. Its "
+                    "tools list databases and saved filters, search caches and "
+                    "read a cache's details; reading also works while the "
+                    "database is open in OpenSAK. The data the tools return "
+                    "goes to the assistant and its AI provider.")
+    mcp.add_argument("--db", metavar="NAME|PATH",
+                     help=f"the database used when a tool names none: {db_help} "
+                          "(default: the active database)")
+    mcp.add_argument("--allow-write", action="store_true",
+                     help="also offer tools that change a database (corrected "
+                          "coordinates, user notes, user flags); they need the "
+                          "database closed in OpenSAK")
+    mcp.set_defaults(json=False, quiet=False)
     return parser
 
 
@@ -286,6 +304,9 @@ def main(argv: list[str]) -> int:
         if args.command == "run":
             from opensak.cli.run_cmd import run_macro
             return run_macro(args, out, err)
+        if args.command == "mcp":
+            from opensak.cli.mcp_cmd import run_mcp
+            return run_mcp(args, out, err)
         from opensak.cli.import_cmd import run_import
         return run_import(args, out, err)
     except KeyboardInterrupt:
