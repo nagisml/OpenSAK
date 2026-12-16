@@ -26,6 +26,7 @@ from opensak.utils.run_macro import (
     EXIT_DB_LOCKED,
     EXIT_DB_NOT_FOUND,
     EXIT_MACRO_ERROR as EXIT_FAILED,
+    EXIT_USAGE,
 )
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,27 @@ def emit(args: argparse.Namespace, out: TextIO, lines: list[str], data: dict[str
     elif not args.quiet:
         out.write("\n".join(lines) + "\n")
     out.flush()
+
+
+# ── Saved filter ────────────────────────────────────────────────────────────
+
+def load_saved_filter(name: str):
+    """The saved filter *name* (exact, else ignoring case). Raises
+    Fail(EXIT_USAGE) when there is none."""
+    from opensak.filters.engine import FilterProfile
+
+    profiles = []
+    for path in FilterProfile.list_profiles():
+        try:
+            profiles.append(FilterProfile.load(path))
+        except Exception:
+            continue
+    for matches in (lambda p: p.name == name, lambda p: p.name.casefold() == name.casefold()):
+        found = next((p for p in profiles if matches(p)), None)
+        if found is not None:
+            return found
+    names = ", ".join(repr(p.name) for p in profiles) or "none"
+    raise Fail(EXIT_USAGE, f"no saved filter {name!r} — saved filters: {names}")
 
 
 # ── Target database ─────────────────────────────────────────────────────────

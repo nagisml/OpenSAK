@@ -34,6 +34,7 @@ A modern, cross-platform geocaching management tool for **Linux**, **Windows** a
 - 🔁 **Import GSAK databases** — read a GSAK database directly, including personal notes, corrected coordinates, child waypoints, attributes and the full log history — or every database in a GSAK backup `.zip` at once
 - 🧮 **Import GSAK filters** — turn your saved GSAK filters into OpenSAK filter profiles
 - ⏰ **Scheduled imports** — `opensak import gpx` and `opensak import gsak` import without opening a window, so Task Scheduler, launchd, systemd or cron can refresh a database every morning; `opensak run` does the same for Lua macros, and `opensak export gpx` and `opensak db list|backup|check` for exports, backups and checks
+- 🤖 **AI assistants (MCP)** — `opensak mcp` lets Claude, VS Code and other MCP clients search your caches, read listings and logs, and (with `--allow-write`) set corrected coordinates, notes and flags — see [docs/mcp.md](docs/mcp.md)
 - 🗄️ **Multiple databases** — keep regions separate (e.g. Zealand, Bornholm, Cyprus), move caches between them, and move or copy whole databases to any folder; each database keeps its own home location, columns and sort order
 - 📍 **Home points** — save multiple named home points (Home, Cottage, Hotel…) and switch instantly from the toolbar
 - ✅ **Update finds** from a reference database (e.g. your "My Finds" PQ)
@@ -144,6 +145,7 @@ A modern, cross-platform geocaching management tool for **Linux**, **Windows** a
 | [OpenSAK-Macros](https://github.com/OpenSAK-Org/OpenSAK-Macros) | Macros shared by other users, and how to share your own |
 | [Feature Flags](docs/feature-flags.md) | Developer feature flag system |
 | [CLI --version flag](docs/cli-version-flag.md) | Print version or run a specific release |
+| [AI assistants (MCP)](docs/mcp.md) | Let Claude and other MCP clients search and read your databases |
 | [Roadmap](docs/ROADMAP.md) | Planned features and priorities |
 | [CHANGELOG](CHANGELOG.md) | Version history |
 | [CONTRIBUTING](CONTRIBUTING.md) | Development setup, code style, translations, PR workflow |

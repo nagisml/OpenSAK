@@ -162,6 +162,10 @@ Under **Settings → General → Offline mode** you can tell OpenSAK not to go o
 
 Cache descriptions are written by the cache owners and often contain images that are hosted elsewhere: on Geocaching.com's image servers or on any other web site the owner chose. When you view a description, OpenSAK loads these images directly from those servers, as a web browser would. Such a request includes what any web request does, such as your IP address, and lets the image host see that the description was viewed. OpenSAK sends no login data of its own, and keeps no cookies from those hosts after it closes. The image host's own privacy policy applies. With Offline mode on (see 5.7), the images are not loaded unless you click **Load images** for that cache.
 
+### 5.9 AI assistants (`opensak mcp`)
+
+`opensak mcp` lets an AI assistant you set up yourself (such as Claude Desktop, Claude Code or VS Code) read your OpenSAK databases through the Model Context Protocol. OpenSAK only does this when you configure the assistant to start it; it is never started by OpenSAK itself. OpenSAK sends nothing over the internet for it: the assistant runs `opensak mcp` on your computer and talks to it over a local pipe. But the data the assistant asks for — cache listings, coordinates, logs, your finds, notes and corrected coordinates — becomes part of your conversation with the assistant, and is processed by the assistant's AI provider under that provider's own privacy policy. Only with `--allow-write` can the assistant change your databases (corrected coordinates, user notes, user flags). To stop it, remove OpenSAK from the assistant's MCP configuration.
+
 ---
 
 ## 6. Your Rights and Data Control

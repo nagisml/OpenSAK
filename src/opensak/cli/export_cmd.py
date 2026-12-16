@@ -13,32 +13,15 @@ import argparse
 from pathlib import Path
 from typing import TextIO
 
-from opensak.cli.common import Fail, emit, opened_database, resolve_database, run_headless
-from opensak.utils.run_macro import EXIT_OK, EXIT_USAGE
+from opensak.cli.common import (
+    emit, load_saved_filter, opened_database, resolve_database, run_headless,
+)
+from opensak.utils.run_macro import EXIT_OK
 
 
 def run_export(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
     """`opensak export gpx …`; returns the exit code."""
     return run_headless(args, out, err, f"export {args.kind}", lambda: _run(args, out, err))
-
-
-def _load_filter(name: str):
-    """The saved filter *name* (exact, else ignoring case). Raises
-    Fail(EXIT_USAGE) when there is none."""
-    from opensak.filters.engine import FilterProfile
-
-    profiles = []
-    for path in FilterProfile.list_profiles():
-        try:
-            profiles.append(FilterProfile.load(path))
-        except Exception:
-            continue
-    for matches in (lambda p: p.name == name, lambda p: p.name.casefold() == name.casefold()):
-        found = next((p for p in profiles if matches(p)), None)
-        if found is not None:
-            return found
-    names = ", ".join(repr(p.name) for p in profiles) or "none"
-    raise Fail(EXIT_USAGE, f"no saved filter {name!r} — saved filters: {names}")
 
 
 def _run(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
@@ -48,7 +31,7 @@ def _run(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
     from opensak.filters.engine import apply_filters_auto
 
     # Check the options before anything is locked or opened.
-    profile = _load_filter(args.filter)
+    profile = load_saved_filter(args.filter)
     target = Path(args.out).expanduser()
     db = resolve_database(args.db)
     manager = get_db_manager()
