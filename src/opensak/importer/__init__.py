@@ -1521,7 +1521,6 @@ def _upsert_cache(
             "name", "cache_type", "container", "latitude", "longitude",
             "difficulty", "terrain", "placed_by", "owner_name", "owner_id",
             "hidden_date", "available", "archived",
-            "country", "state", "county",
             "short_description", "short_desc_html",
             "long_description",  "long_desc_html",
             "encoded_hints",
@@ -1529,6 +1528,20 @@ def _upsert_cache(
             # #1415, "Lock fields"; #1460, fields the source carries
             if field not in locked_columns and (only_fields is None or field in only_fields):
                 setattr(cache, field, data.get(field))
+        # Issue #616: country/state/county only when the source has a value.
+        # A geocaching.com GPX has no county at all (#521) and can have an
+        # empty state or country, and a .loc file has none of them, so an
+        # import after a GSAK import blanked the county. GSAK keeps the stored
+        # value when the file has none, also when the coordinates moved.
+        # #1415: a locked field is kept even when the file has a value.
+        for field in ("country", "state", "county"):
+            if field in locked_columns or (only_fields is not None and field not in only_fields):
+                continue
+            value = data.get(field)
+            if isinstance(value, str):
+                value = value.strip() or None
+            if value:
+                setattr(cache, field, value)
 
     # Issue #695: the real Geocaching.com numeric cache ID (used e.g. in
     # GPX/GGZ export). Historically parsed from the GPX but never stored,
