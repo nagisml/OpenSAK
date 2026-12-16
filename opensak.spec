@@ -90,6 +90,9 @@ a = Analysis(
         # #1111: Leaflet, Leaflet.markercluster and Leaflet-Geoman (+ their
         # licences), served to the map via opensak:// instead of unpkg.com.
         ("src/opensak/assets/web",               "opensak/assets/web"),
+        # Vega-Lite JavaScript, put inline into macro reports that use
+        # opensak.chart.vega() (opensak.stats.vega).
+        ("src/opensak/assets/vega",              "opensak/assets/vega"),
         # Example Lua macros (+ their CSV), copied into the user's macros
         # folder by Macros → Open example (opensak.macro.examples).
         ("macros/examples",                       "macros/examples"),
