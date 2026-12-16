@@ -322,9 +322,12 @@ GPX_IMPORT_KEYS = ("database", "quiet",
                    # #1415: the options of the import dialog
                    "set_user_flag", "user_flag_only_matched", "clear_user_flags",
                    "delete_files", "location_fields", "location_only_empty",
-                   "update_mode")
+                   "update_mode", "locked_fields", "found_status",
+                   "additional_waypoints", "clear_database",
+                   "found_symbol", "update_symbol", "decode_html")
 GPX_IMPORT_FLAGS = ("set_user_flag", "user_flag_only_matched", "clear_user_flags",
-                    "delete_files", "location_only_empty")
+                    "delete_files", "location_only_empty", "clear_database",
+                    "update_symbol", "decode_html")
 GPX_REPORT_MAX_ERRORS = 20
 # Formats a Garmin device reads from its GPX / GGZ folder.
 DEVICE_FORMATS = ("gpx", "ggz")
@@ -3721,13 +3724,21 @@ class MacroRuntime:
         # delete files when a macro runs it.
         # The location lookup neither (#1415): macros never looked locations
         # up, so only `location_fields` in the options table asks for it.
+        # Nor clear_database (#1415): deleting every cache needs the
+        # macro's own `clear_database = true`.
         setting_options = settings.options.to_dict() if settings is not None else {}
-        for key in ("delete_files", "location_fields", "location_only_empty"):
+        for key in ("delete_files", "location_fields", "location_only_empty",
+                    "clear_database"):
             setting_options.pop(key, None)
         import_options = GpxImportOptions.from_dict({
             **setting_options,
             **{k: opts[k] for k in GPX_IMPORT_FLAGS if k in opts},
             **({"update_mode": opts["update_mode"]} if "update_mode" in opts else {}),
+            **({"locked_fields": opts["locked_fields"]} if "locked_fields" in opts else {}),
+            **({"found_status": opts["found_status"]} if "found_status" in opts else {}),
+            **({"additional_waypoints": opts["additional_waypoints"]}
+               if "additional_waypoints" in opts else {}),
+            **({"found_symbol": opts["found_symbol"]} if "found_symbol" in opts else {}),
             "location_fields": list(opts.get("location_fields", ())),
         })
         if not import_options.set_user_flag and any(
@@ -3763,12 +3774,18 @@ class MacroRuntime:
         cancelled = False
         other_db = db.path != manager.active_path
         flags_cleared = 0
+        caches_deleted = 0
         done: list[tuple[Path, Any]] = []   # (file, ImportResult or None) for delete_files
         try:
-            # Once per import, before the first file (clear the user flags).
+            # Once per import, before the first file (delete the caches,
+            # clear the user flags).
             if import_options.has_steps_before:
                 with (session_for(db.path) if other_db else get_session()) as session:
-                    flags_cleared = before_import(session, import_options)
+                    before = before_import(session, import_options)
+                flags_cleared = before.flags_cleared
+                caches_deleted = before.caches_deleted
+                if caches_deleted and not other_db:
+                    self._host.caches_removed()
             for i, f in enumerate(run):
                 if self._cancelled.is_set() or (
                         handle is not None and not handle.update(i, f.name)):
@@ -3794,7 +3811,8 @@ class MacroRuntime:
                     row.update(created=r.created, updated=r.updated, skipped=r.skipped,
                                waypoints=r.waypoints, warnings=len(r.warnings),
                                errors=r.errors, flag_only=r.flag_only,
-                               not_added=r.not_added, not_updated=r.not_updated)
+                               not_added=r.not_added, not_updated=r.not_updated,
+                               found_cleared=r.found_cleared)
                 rows.append(row)
                 # A file is not stopped half way; Cancel stops before the next.
                 if cancelled:
@@ -3808,16 +3826,20 @@ class MacroRuntime:
         # the options table asks (location_fields) and the run went through.
         locations: Optional[dict[str, Any]] = None
         codes: set[str] = set()
+        new_codes: set[str] = set()
         for _f, r_ in done:
             if r_ is not None:
                 codes |= r_.gc_codes
+                new_codes |= r_.new_codes
         if import_options.location_fields and codes and not cancelled \
                 and flags.reverse_geocoding:
             from opensak.geo.reverse_geocode import reverse_geocode, rows_for_codes
             try:
                 geo_rows = rows_for_codes(codes, db.path,
                                           fields=import_options.location_fields,
-                                          only_empty=import_options.location_only_empty)
+                                          only_empty=import_options.location_only_empty,
+                                          locked=import_options.locked_location_fields(),
+                                          new_codes=new_codes)
                 geo = reverse_geocode(geo_rows, db.path,
                                       fields=import_options.location_fields,
                                       only_empty=import_options.location_only_empty,
@@ -3868,9 +3890,13 @@ class MacroRuntime:
                 flag_only = f"{r['flag_only']} only flagged, " if r["flag_only"] else ""
                 flag_only += f"{r['not_added']} not added, " if r["not_added"] else ""
                 flag_only += f"{r['not_updated']} not updated, " if r["not_updated"] else ""
+                flag_only += (f"{r['found_cleared']} set to not found, "
+                              if r["found_cleared"] else "")
                 lines.append(f"  {name}: {r['created']} new, {r['updated']} updated, "
                              f"{flag_only}{r['skipped']} skipped, "
                              f"{r['waypoints']} waypoints, {len(r['errors'])} errors")
+        if caches_deleted:
+            lines.append(f"  caches deleted first: {caches_deleted}")
         if flags_cleared:
             lines.append(f"  user flags cleared first: {flags_cleared}")
         if locations is not None:
@@ -3887,7 +3913,10 @@ class MacroRuntime:
             lines.append("  cancelled")
         for line in lines:
             logger.info("%s", line)
-        if not opts.get("quiet", False):
+        # #1415: a setting with "Show summary" off is quiet, unless the
+        # options table says otherwise.
+        quiet = opts.get("quiet", settings is not None and not settings.options.show_summary)
+        if not quiet:
             for line in lines:
                 self._output(line)
         self._check_cancelled()
@@ -3906,7 +3935,9 @@ class MacroRuntime:
             "flag_only": total("flag_only"),
             "not_added": total("not_added"),
             "not_updated": total("not_updated"),
+            "found_cleared": total("found_cleared"),
             "user_flags_cleared": flags_cleared,
+            "caches_deleted": caches_deleted,
             "trashed": lua.table_from([str(p) for p in trashed]),
             **({"locations": lua.table_from(locations)} if locations is not None else {}),
             "trash_errors": lua.table_from(trash_errors),
@@ -3960,6 +3991,30 @@ class MacroRuntime:
             if raw["update_mode"] not in UPDATE_MODES:
                 raise MacroError(f"{func}: update_mode must be one of "
                                  f"{', '.join(repr(m) for m in UPDATE_MODES)}")
+        if "locked_fields" in raw:
+            from opensak.importer.gpx_import_settings import LOCKABLE_FIELDS
+            value = raw["locked_fields"]
+            if value == {}:
+                value = []
+            if not isinstance(value, list) or not set(value) <= set(LOCKABLE_FIELDS):
+                raise MacroError(f"{func}: locked_fields must be a list of "
+                                 f"{', '.join(repr(f) for f in LOCKABLE_FIELDS)}, "
+                                 'e.g. { "county", "name" }')
+            raw["locked_fields"] = [f for f in LOCKABLE_FIELDS if f in value]
+        if "found_status" in raw:
+            from opensak.importer.gpx_import_settings import FOUND_STATUS_MODES
+            if raw["found_status"] not in FOUND_STATUS_MODES:
+                raise MacroError(f"{func}: found_status must be one of "
+                                 f"{', '.join(repr(m) for m in FOUND_STATUS_MODES)}")
+        if "additional_waypoints" in raw:
+            from opensak.importer.gpx_import_settings import WAYPOINT_MODES
+            if raw["additional_waypoints"] not in WAYPOINT_MODES:
+                raise MacroError(f"{func}: additional_waypoints must be one of "
+                                 f"{', '.join(repr(m) for m in WAYPOINT_MODES)}")
+        if "found_symbol" in raw and not (
+                isinstance(raw["found_symbol"], str) and raw["found_symbol"].strip()):
+            raise MacroError(f'{func}: found_symbol must be a symbol name, '
+                             'e.g. "Geocache Found"')
         return raw
 
     @staticmethod
@@ -8093,8 +8148,33 @@ API: tuple[ApiFunction, ...] = (
                     "as empty), or always with `location_only_empty = false`; "
                     "a field the lookup finds no value for is never "
                     "cleared. The import options of a saved setting (user "
-                    "flag, update mode) apply; "
+                    "flag, update mode, locked fields, found status, "
+                    "additional waypoints, found symbol, update symbol, "
+                    "decode HTML entities) apply; "
                     "the same keys in *options* replace them. "
+                    "`locked_fields` names fields an import leaves as they "
+                    "are on caches already in the database (new caches get "
+                    "them all); a locked country / state / county is not "
+                    "looked up for them either. `found_status` = "
+                    "\"always\" also sets caches already in the database "
+                    "that the file doesn't mark as found to not found; "
+                    "\"never\" keeps their found status. "
+                    "`additional_waypoints = \"exclude\"` doesn't import "
+                    "the files' waypoints (inline or in the -wpts.gpx file); "
+                    "caches keep the waypoints they have. "
+                    "`found_symbol` is the waypoint symbol that marks a "
+                    "cache as found by you (default \"Geocache Found\"); "
+                    "`update_symbol = false` keeps the stored symbol of "
+                    "caches already in the database; `decode_html = true` "
+                    "decodes HTML entities left in the name, placed by and "
+                    "owner. "
+                    "A setting with \"Show summary\" off runs quietly "
+                    "unless *options* sets `quiet`. "
+                    "`clear_database = true` deletes every cache of the "
+                    "database (with logs, waypoints, notes and custom "
+                    "fields) before the first file; it is never taken from "
+                    "a setting, only from *options*. "
+                    "A setting's macro after the import is not run. "
                     "`delete_files` moves the files imported without "
                     "errors (with their waypoints file) to the trash when "
                     "the run was not cancelled; it is never taken from a "
@@ -8110,8 +8190,11 @@ API: tuple[ApiFunction, ...] = (
         since=3,
         changed=((6, "added the options `set_user_flag`, `user_flag_only_matched`, "
                      "`clear_user_flags`, `delete_files`, `location_fields` and "
-                     "`location_only_empty`, `update_mode`, and `flag_only`, "
-                     "`not_added`, `not_updated`, `user_flags_cleared`, `trashed`, "
+                     "`location_only_empty`, `update_mode`, `locked_fields`, "
+                     "`found_status`, `additional_waypoints`, `clear_database`, "
+                     "`found_symbol`, `update_symbol`, `decode_html`, "
+                     "and `flag_only`, `caches_deleted`, "
+                     "`not_added`, `not_updated`, `found_cleared`, `user_flags_cleared`, `trashed`, "
                      "`trash_errors` and `locations` in the report"),),
         bind=lambda rt, lua: lambda *a: rt._import_gpx(lua, *a),
         params=(
@@ -8120,7 +8203,10 @@ API: tuple[ApiFunction, ...] = (
             Param("options", "opensak.GpxImportOptions",
                   "database, quiet, set_user_flag, user_flag_only_matched, "
                   "clear_user_flags, delete_files, location_fields, "
-                  "location_only_empty, update_mode.", optional=True),
+                  "location_only_empty, update_mode, locked_fields, found_status, "
+                  "additional_waypoints, clear_database, found_symbol, "
+                  "update_symbol, decode_html.",
+                  optional=True),
         ),
         returns=("opensak.GpxImportReport", "What was imported, per file."),
         write=True,

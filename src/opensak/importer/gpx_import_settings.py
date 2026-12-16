@@ -20,7 +20,7 @@ one GPX / zip file.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -44,6 +44,37 @@ LOCATION_FIELDS = ("country", "state", "county")
 # only when the file is newer than its last import; "existing": update
 # existing caches, add none; "add": add new caches, update none.
 UPDATE_MODES = ("always", "newer", "existing", "add")
+
+# #1415: GSAK's "Found status update" — "found_only": a cache the file marks
+# as found by me is set to found, nothing is ever set to not found (what an
+# import always did); "always": a cache already in the database that the
+# file does not mark as found is set to not found as well; "never": caches
+# already in the database keep their found status and date.
+FOUND_STATUS_MODES = ("found_only", "always", "never")
+
+# #1415: GSAK's "Additional waypoints" — "child": the waypoints in the file
+# (inline or in the -wpts.gpx companion) replace the cache's waypoints from
+# earlier files (what an import always did); "exclude": they are not
+# imported, and a cache already in the database keeps the waypoints it has.
+# GSAK's third choice, as normal waypoints (own cache rows), needs cache
+# types OpenSAK doesn't have yet (#684).
+WAYPOINT_MODES = ("child", "exclude")
+
+# #1415: GSAK's "Found symbol" — the <sym> of a waypoint that marks the cache
+# as found by me; Pocket Queries of geocaching.com use this one.
+FOUND_SYMBOL = "Geocache Found"
+
+# #1415: GSAK's "Lock fields" — the fields an import can be told never to
+# change on a cache already in the database. A name can stand for several
+# columns (opensak.importer.LOCKED_FIELD_COLUMNS); "attributes" and
+# "trackables" are the cache's lists, which are then neither deleted nor
+# rebuilt.
+LOCKABLE_FIELDS = (
+    "name", "cache_type", "container", "coordinates", "difficulty", "terrain",
+    "placed_by", "owner", "hidden_date", "status",
+    "country", "state", "county",
+    "descriptions", "hint", "attributes", "trackables",
+)
 
 
 @dataclass
@@ -76,6 +107,44 @@ class GpxImportOptions:
     location_only_empty: bool = True
     # #1415: which caches the import adds or updates, see UPDATE_MODES.
     update_mode: str = "always"
+    # #1415, GSAK's "Lock fields": the LOCKABLE_FIELDS an import leaves as
+    # they are on caches already in the database (new caches get them all
+    # from the file). A locked country / state / county is not looked up
+    # for them either.
+    locked_fields: tuple[str, ...] = ()
+    # #1415: how the found status is updated, see FOUND_STATUS_MODES.
+    found_status: str = "found_only"
+    # #1415: what happens to the additional waypoints, see WAYPOINT_MODES.
+    additional_waypoints: str = "child"
+    # #1415, GSAK's "Show summary": off = the import dialog closes by itself
+    # after an import without errors or warnings, and a Lua macro running
+    # the setting prints nothing (unless its options table sets `quiet`).
+    show_summary: bool = True
+    # #1415, GSAK's "Clear database before loading": delete every cache of
+    # the target database before the first file. Destructive, so: the
+    # dialog always asks first and never restores it from "last used"
+    # (GpxImportProfile.save_last_used); Lua macros only take it from their
+    # own options, never from a saved setting.
+    clear_database: bool = False
+    # #1415, GSAK's "Post load macro": the path of a Lua macro the import
+    # dialog runs (as from the macro toolbar) when it closes after an
+    # import into the open database ("" = none). Not run by Lua macros or
+    # the command line (`opensak run` can follow `opensak import gpx`).
+    post_macro: str = ""
+    # #1415, GSAK's "Decode HTML entities": decode the HTML entities some
+    # sources leave in the name, placed by and owner (&amp;, &#39;, …).
+    # Off by default: an import never did it.
+    decode_html: bool = False
+    # #1415, GSAK's "Found symbol": the <sym> that marks a cache as found by
+    # me (case ignored). Empty or missing = FOUND_SYMBOL.
+    found_symbol: str = FOUND_SYMBOL
+    # #1415, GSAK's "Update symbol": off = a cache already in the database
+    # keeps its stored symbol (#1140); new caches get the file's.
+    update_symbol: bool = True
+    # #1415, GSAK's "Keep current cache focus": after the import, the main
+    # window selects the cache that was selected before (if it is still in
+    # the list). Only the import dialog uses it.
+    keep_focus: bool = False
 
     @property
     def flag_only_matched(self) -> bool:
@@ -90,7 +159,7 @@ class GpxImportOptions:
     @property
     def has_steps_before(self) -> bool:
         """before_import() has something to do."""
-        return self.clear_flags_first
+        return self.clear_flags_first or self.clear_database
 
     def to_dict(self) -> dict:
         return {
@@ -101,6 +170,16 @@ class GpxImportOptions:
             "location_fields": list(self.location_fields),
             "location_only_empty": self.location_only_empty,
             "update_mode": self.update_mode,
+            "locked_fields": list(self.locked_fields),
+            "found_status": self.found_status,
+            "additional_waypoints": self.additional_waypoints,
+            "show_summary": self.show_summary,
+            "clear_database": self.clear_database,
+            "post_macro": self.post_macro,
+            "decode_html": self.decode_html,
+            "found_symbol": self.found_symbol,
+            "update_symbol": self.update_symbol,
+            "keep_focus": self.keep_focus,
         }
 
     @classmethod
@@ -121,7 +200,54 @@ class GpxImportOptions:
             location_fields=cls._location_fields(data.get("location_fields")),
             location_only_empty=_flag("location_only_empty"),
             update_mode=cls._update_mode(data.get("update_mode")),
+            locked_fields=cls._locked_fields(data.get("locked_fields")),
+            found_status=cls._found_status(data.get("found_status")),
+            additional_waypoints=cls._waypoint_mode(data.get("additional_waypoints")),
+            show_summary=_flag("show_summary"),
+            clear_database=_flag("clear_database"),
+            post_macro=data["post_macro"] if isinstance(data.get("post_macro"), str) else "",
+            decode_html=_flag("decode_html"),
+            found_symbol=cls._found_symbol(data.get("found_symbol")),
+            update_symbol=_flag("update_symbol"),
+            keep_focus=_flag("keep_focus"),
         )
+
+    @staticmethod
+    def _found_symbol(value) -> str:
+        """The saved found symbol, stripped; FOUND_SYMBOL when missing,
+        empty or not a string."""
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return FOUND_SYMBOL
+
+    @property
+    def exclude_waypoints(self) -> bool:
+        """The additional waypoints are not imported."""
+        return self.additional_waypoints == "exclude"
+
+    @staticmethod
+    def _waypoint_mode(value) -> str:
+        """The saved waypoint mode; "child" when missing or unknown."""
+        return value if isinstance(value, str) and value in WAYPOINT_MODES else "child"
+
+    @staticmethod
+    def _found_status(value) -> str:
+        """The saved found status mode; "found_only" when missing or unknown."""
+        return (value if isinstance(value, str) and value in FOUND_STATUS_MODES
+                else "found_only")
+
+    @staticmethod
+    def _locked_fields(value) -> tuple[str, ...]:
+        """The saved locked fields in their fixed order, unknown names left
+        out; none when the key is missing or not a list."""
+        if not isinstance(value, list):
+            return ()
+        return tuple(f for f in LOCKABLE_FIELDS if f in value)
+
+    def locked_location_fields(self) -> frozenset[str]:
+        """The locked fields the location lookup must leave alone on caches
+        that were already in the database."""
+        return frozenset(self.locked_fields) & frozenset(LOCATION_FIELDS)
 
     @staticmethod
     def _update_mode(value) -> str:
@@ -184,6 +310,15 @@ class GpxImportProfile(FileExportProfile):
     settings_class = GpxImportSettings
     dir_name = "import_settings"
 
+    @classmethod
+    def save_last_used(cls, settings, profiles_dir: Optional[Path] = None) -> None:
+        """#1415: "Clear database before loading" is never remembered as
+        last used, so the dialog doesn't open with it checked."""
+        if settings.options.clear_database:
+            settings = replace(settings, options=replace(settings.options,
+                                                         clear_database=False))
+        super().save_last_used(settings, profiles_dir)
+
 
 def folder_import_files(folder: Path) -> list[Path]:
     """Return the files a folder entry imports: every GPX / zip file
@@ -224,14 +359,29 @@ def companion_wpts(gpx_path: Path) -> Optional[Path]:
         return None
 
 
-def before_import(session: "Session", options: Optional[GpxImportOptions]) -> int:
+@dataclass
+class BeforeImport:
+    """What before_import() did."""
+
+    caches_deleted: int = 0   # "Clear database before loading"
+    flags_cleared: int = 0    # "Clear all user flags first"
+
+
+def before_import(session: "Session", options: Optional[GpxImportOptions]) -> BeforeImport:
     """The steps of an import before its first file, on the database of
-    *session*: once per import, not per file. Today: clear the user flags
-    ("Clear all user flags first"). Returns how many caches changed."""
-    if options is not None and options.clear_flags_first:
+    *session*: once per import, not per file. Delete every cache ("Clear
+    database before loading"), then clear the user flags ("Clear all user
+    flags first")."""
+    done = BeforeImport()
+    if options is None:
+        return done
+    if options.clear_database:
+        from opensak.importer import clear_all_caches
+        done.caches_deleted = clear_all_caches(session)
+    if options.clear_flags_first:
         from opensak.importer import clear_user_flags
-        return clear_user_flags(session)
-    return 0
+        done.flags_cleared = clear_user_flags(session)
+    return done
 
 
 def files_to_trash(

@@ -27,6 +27,7 @@ from opensak.utils.log_dates import is_own_log, log_calendar_midnight
 from opensak.export.gpx_content import (
     is_corrected_final_wp, is_extra_info_log, is_user_note_log, normalize_note,
 )
+from opensak.importer.gpx_import_settings import FOUND_SYMBOL
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection, Engine
@@ -398,11 +399,23 @@ def _gsak_flag(ext, tag: str) -> Optional[bool]:
 
 # ── Main cache parser ─────────────────────────────────────────────────────────
 
-def _parse_wpt(wpt_el, creator: Optional[str] = None) -> Optional[dict]:
+def _parse_wpt(
+    wpt_el,
+    creator: Optional[str] = None,
+    found_symbol: str = FOUND_SYMBOL,
+    decode_html: bool = False,
+) -> Optional[dict]:
     """
     Parse a single <wpt> element from a Pocket Query GPX file.
     Returns a dict of fields ready to construct/update a Cache, or None on error.
     *creator* is the file's <gpx creator> (see _creator_rules()).
+
+    #1415, GSAK's "Found symbol": a <sym> equal to *found_symbol* (case and
+    surrounding blanks ignored) marks the cache as found by me.
+    #1415, GSAK's "Decode HTML entities": with *decode_html*, HTML entities
+    left in the name, placed by and owner (``&amp;``, ``&#39;``, ``&eacute;``
+    — some sources encode them twice, so the XML parser leaves one level)
+    are decoded.
     """
     try:
         lat = float(wpt_el.get("lat"))
@@ -476,7 +489,8 @@ def _parse_wpt(wpt_el, creator: Optional[str] = None) -> Optional[dict]:
     # (issue #766).
     sym_raw = _text(wpt_el, "gpx:sym", gpx_ns)
     sym = sym_raw or ""
-    found_by_me = sym.strip().lower() == "geocache found" or type_says_found
+    wanted_sym = (found_symbol or FOUND_SYMBOL).strip().lower()
+    found_by_me = sym.strip().lower() == wanted_sym or type_says_found
 
     # ── Groundspeak extension block ───────────────────────────────────────────
     # Detect which Groundspeak namespace this file actually uses (/1/0 or /1/0/1)
@@ -498,6 +512,10 @@ def _parse_wpt(wpt_el, creator: Optional[str] = None) -> Optional[dict]:
     name         = _text(gs_cache, "gs:name",              active_ns) or _text(wpt_el, "gpx:urlname", gpx_ns) or gc_code
     placed_by    = _text(gs_cache, "gs:placed_by",         active_ns)
     owner        = _text(gs_cache, "gs:owner",             active_ns)
+    if decode_html:   # #1415
+        name = _decode_entities(name) or gc_code
+        placed_by = _decode_entities(placed_by)
+        owner = _decode_entities(owner)
     owner_id     = gs_cache.find("gs:owner", active_ns).get("id") if gs_cache is not None and gs_cache.find("gs:owner", active_ns) is not None else None
     cache_type   = _text(gs_cache, "gs:type",              active_ns) or cache_type_full
     if cache_type.lower() in ("gps adventures maze exhibit", "gps adventures exhibit"):
@@ -899,6 +917,21 @@ def _parse_wpt(wpt_el, creator: Optional[str] = None) -> Optional[dict]:
         # Issue #1140: the waypoint symbol as given (GSAK's Symbol column).
         "symbol":            sym_raw.strip() if sym_raw and sym_raw.strip() else None,
     }
+
+
+def _decode_entities(value: Optional[str]) -> Optional[str]:
+    """#1415: *value* with its HTML entities decoded (None stays None)."""
+    if not value:
+        return value
+    import html
+    return html.unescape(value).strip() or None
+
+
+def _parse_options(options: "Optional[GpxImportOptions]") -> dict:
+    """#1415: the keyword arguments of _parse_wpt() for *options*."""
+    if options is None:
+        return {}
+    return {"found_symbol": options.found_symbol, "decode_html": options.decode_html}
 
 
 # ── Extra waypoint parser (GSAK single-file GPX) ─────────────────────────────
@@ -1319,15 +1352,58 @@ def _log_content_key(
     return (log_date, (log_type or "").strip(), (finder or "").strip(), normalize_note(text))
 
 
+# #1415, "Lock fields": the Cache columns of each name in
+# gpx_import_settings.LOCKABLE_FIELDS that _upsert_cache() writes from the
+# file. "attributes" and "trackables" are handled on their own.
+LOCKED_FIELD_COLUMNS: dict[str, tuple[str, ...]] = {
+    "name":         ("name",),
+    "cache_type":   ("cache_type",),
+    "container":    ("container",),
+    "coordinates":  ("latitude", "longitude"),
+    "difficulty":   ("difficulty",),
+    "terrain":      ("terrain",),
+    "placed_by":    ("placed_by",),
+    "owner":        ("owner_name", "owner_id"),
+    "hidden_date":  ("hidden_date",),
+    "status":       ("available", "archived"),
+    "country":      ("country",),
+    "state":        ("state",),
+    "county":       ("county",),
+    "descriptions": ("short_description", "short_desc_html",
+                     "long_description", "long_desc_html"),
+    "hint":         ("encoded_hints",),
+    "attributes":   (),
+    "trackables":   (),
+}
+
+
 def _upsert_cache(
     session: Session,
     data: dict,
     source_file: str,
     existing_ids: dict[str, int] | None = None,
+    locked: frozenset[str] = frozenset(),
+    found_status: str = "found_only",
 ) -> tuple[Cache, bool]:
     """
     Insert or update a Cache row from parsed GPX data.
     Returns (cache_object, created: bool).
+
+    *locked* (#1415, "Lock fields"): names of LOCKED_FIELD_COLUMNS that are
+    left as they are when the cache is already in the database. A new cache
+    gets every field from the file.
+
+    *locked* may also hold "waypoints" (#1415, additional waypoints
+    excluded): the cache's waypoints from earlier files are not deleted;
+    and "symbol" (#1415, "Update symbol" off): the stored symbol is kept.
+
+    *found_status* (#1415, GSAK's "Found status update", see
+    gpx_import_settings.FOUND_STATUS_MODES): "found_only" sets a cache the
+    file marks as found by me to found and never clears it; "always" also
+    sets a cache already in the database that the file doesn't mark as
+    found to not found (and clears its found date, as Mark as not found
+    does); "never" leaves the found status, date and count of a cache
+    already in the database alone. A new cache always gets the file's.
 
     *existing_ids* is an optional ``{gc_code: cache.id}`` map preloaded once per
     import (see :func:`_load_existing_gc_map`). When supplied, a brand-new cache
@@ -1344,6 +1420,9 @@ def _upsert_cache(
     else:
         existing = session.query(Cache).filter_by(gc_code=gc_code).first()
     created = existing is None
+    if created:
+        locked = frozenset()
+    locked_columns = {c for name in locked for c in LOCKED_FIELD_COLUMNS.get(name, ())}
 
     if existing is None:
         cache = Cache(gc_code=gc_code)
@@ -1366,13 +1445,19 @@ def _upsert_cache(
         # Logs are now merged further down: matching log_id's are updated in
         # place, new ones are added, and anything already in the database
         # that isn't in this file is left untouched.
-        session.query(Attribute).filter_by(cache_id=cache.id).delete(synchronize_session=False)
-        session.query(Trackable).filter_by(cache_id=cache.id).delete(synchronize_session=False)
+        # #1415: locked attributes / trackables are kept as they are.
+        if "attributes" not in locked:
+            session.query(Attribute).filter_by(cache_id=cache.id).delete(
+                synchronize_session=False)
+        if "trackables" not in locked:
+            session.query(Trackable).filter_by(cache_id=cache.id).delete(
+                synchronize_session=False)
         # #1388: only the waypoints that came from a file; user waypoints stay
-        # and still count.
-        session.query(Waypoint).filter_by(
-            cache_id=cache.id, created_by_user=False
-        ).delete(synchronize_session=False)
+        # and still count. #1415: kept when the file's waypoints are excluded.
+        if "waypoints" not in locked:
+            session.query(Waypoint).filter_by(
+                cache_id=cache.id, created_by_user=False
+            ).delete(synchronize_session=False)
         cache.waypoint_count = session.query(Waypoint).filter_by(cache_id=cache.id).count()
         session.flush()
 
@@ -1394,7 +1479,8 @@ def _upsert_cache(
             "long_description",  "long_desc_html",
             "encoded_hints",
         ):
-            setattr(cache, field, data.get(field))
+            if field not in locked_columns:   # #1415, "Lock fields"
+                setattr(cache, field, data.get(field))
 
     # Issue #695: the real Geocaching.com numeric cache ID (used e.g. in
     # GPX/GGZ export). Historically parsed from the GPX but never stored,
@@ -1410,7 +1496,8 @@ def _upsert_cache(
     # ── Issue #1140: symbol and is_owner ─────────────────────────────────
     # <sym> only when the source has one (a .loc file doesn't), so an empty
     # source never wipes a value from an earlier GPX or GSAK import.
-    if data.get("symbol"):
+    # #1415, "Update symbol" off: a cache already in the database keeps its.
+    if data.get("symbol") and "symbol" not in locked:
         cache.symbol = data["symbol"]
     # is_owner follows the account in Settings — from the cache's current
     # owner, so a locked cache is judged by the owner it kept.
@@ -1420,7 +1507,7 @@ def _upsert_cache(
     cache.source_file = source_file
 
     # Attributes
-    for a in data.get("attributes", []):
+    for a in [] if "attributes" in locked else data.get("attributes", []):
         session.add(Attribute(
             cache=cache,
             attribute_id=a["attribute_id"],
@@ -1619,16 +1706,17 @@ def _upsert_cache(
     # activity, not listing content, same as source_file above) ───────────
     cache.last_gpx_update = datetime.now(timezone.utc)
 
-    # Trackables
-    for tb in data.get("trackables", []):
-        session.add(Trackable(cache=cache, ref=tb["ref"], name=tb["name"],
-                              tracking_code=tb.get("tracking_code")))
+    # Trackables (#1415: locked ones are kept, with their count)
+    if "trackables" not in locked:
+        for tb in data.get("trackables", []):
+            session.add(Trackable(cache=cache, ref=tb["ref"], name=tb["name"],
+                                  tracking_code=tb.get("tracking_code")))
 
-    # ── Issue #489/#491: Cache trackable count for fast UI display ──────────
-    # Mirrors log_count above: old trackables were deleted at the start of
-    # this function (re-import), so the length of the list we just added
-    # from the GPX equals the new total trackable count for this cache.
-    cache.trackable_count = len(data.get("trackables", []))
+        # ── Issue #489/#491: Cache trackable count for fast UI display ──────
+        # Mirrors log_count above: old trackables were deleted at the start
+        # of this function (re-import), so the length of the list we just
+        # added from the GPX equals the new total trackable count.
+        cache.trackable_count = len(data.get("trackables", []))
 
     # ── Found by me (sym=Geocache Found) + found_date fra brugerens log ────────
     # Vi sætter kun found=True hvis GPX'en eksplicit markerer cachen som fundet
@@ -1652,8 +1740,18 @@ def _upsert_cache(
 
     found_by_me = data.get("found_by_me", False)
     logs_data = data.get("logs", [])
+    # #1415: the found status update mode only applies to existing caches.
+    if created:
+        found_status = "found_only"
 
-    if found_by_me:
+    if found_status == "never":
+        pass
+    elif not found_by_me:
+        if found_status == "always" and cache.found:
+            cache.found = False
+            cache.found_date = None
+            data["_found_cleared"] = True
+    else:
         cache.found = True
         from opensak.gui.settings import get_settings
         from opensak.utils.utils import count_own_found_logs
@@ -1887,8 +1985,10 @@ def _upsert_cache(
     gsak_orig_lat = data.get("gsak_original_lat")
     gsak_orig_lon = data.get("gsak_original_lon")
     if gsak_clat is not None and gsak_clon is not None:
-        # Format B: restore original coordinates on the Cache row
-        if gsak_orig_lat is not None and gsak_orig_lon is not None:
+        # Format B: restore original coordinates on the Cache row (#1415:
+        # not when the coordinates are locked)
+        if (gsak_orig_lat is not None and gsak_orig_lon is not None
+                and "latitude" not in locked_columns):
             cache.latitude  = gsak_orig_lat
             cache.longitude = gsak_orig_lon
         if cache.user_note is None:
@@ -2064,6 +2164,20 @@ def _drop_companion_wpts_of(extra: dict[str, list[dict]], codes: set[str]) -> No
             del extra[suffix]
 
 
+def _locked_for(options: "Optional[GpxImportOptions]") -> frozenset[str]:
+    """#1415: what _upsert_cache() leaves alone on caches already in the
+    database: the locked fields, "waypoints" when the additional waypoints
+    are excluded, and "symbol" when the symbol is not updated."""
+    if options is None:
+        return frozenset()
+    locked = set(options.locked_fields)
+    if options.exclude_waypoints:
+        locked.add("waypoints")
+    if not options.update_symbol:
+        locked.add("symbol")
+    return frozenset(locked)
+
+
 def _flush_cache_batch(
     session: Session,
     batch: list[dict],
@@ -2071,9 +2185,12 @@ def _flush_cache_batch(
     existing_ids: dict[str, int],
     result: "ImportResult",
     set_user_flag: bool = False,
+    locked: frozenset[str] = frozenset(),
+    found_status: str = "found_only",
 ) -> None:
     """Persist a batch of parsed cache dicts, updating *result* counts in place.
     *set_user_flag* (#1415): set the user flag of every cache saved.
+    *locked*, *found_status* (#1415): see _upsert_cache().
 
     Fast path: the whole batch runs under a single ``SAVEPOINT``. A per-cache
     ``begin_nested()`` is the single most expensive part of a large import (the
@@ -2095,20 +2212,25 @@ def _flush_cache_batch(
         # mid-batch failure leaves both untouched before the replay.
         pending: list[tuple[Cache, bool]] = []
         for data in batch:
-            cache, created = _upsert_cache(session, data, source, existing_ids)
+            cache, created = _upsert_cache(session, data, source, existing_ids, locked,
+                                           found_status)
             if set_user_flag:
                 cache.user_flag = True
             pending.append((cache, created))
         sp.commit()  # RELEASE — flushes, assigning new primary keys
     except Exception:
         sp.rollback()
+        for data in batch:
+            data.pop("_found_cleared", None)
         _flush_cache_batch_isolated(session, batch, source, existing_ids, result,
-                                    set_user_flag)
+                                    set_user_flag, locked, found_status)
         return
 
+    result.found_cleared += sum(1 for d in batch if d.pop("_found_cleared", False))
     for cache, created in pending:
         result.gc_codes.add(cache.gc_code)
         if created:
+            result.new_codes.add(cache.gc_code)
             result.created += 1
             existing_ids[cache.gc_code] = cache.id
         else:
@@ -2122,23 +2244,30 @@ def _flush_cache_batch_isolated(
     existing_ids: dict[str, int],
     result: "ImportResult",
     set_user_flag: bool = False,
+    locked: frozenset[str] = frozenset(),
+    found_status: str = "found_only",
 ) -> None:
     """Replay a batch one cache at a time so a single bad cache only skips itself."""
     for data in batch:
         cell = session.begin_nested()
         try:
-            cache, created = _upsert_cache(session, data, source, existing_ids)
+            cache, created = _upsert_cache(session, data, source, existing_ids, locked,
+                                           found_status)
             if set_user_flag:
                 cache.user_flag = True
             cell.commit()
+            if data.pop("_found_cleared", False):
+                result.found_cleared += 1
             result.gc_codes.add(cache.gc_code)
             if created:
+                result.new_codes.add(cache.gc_code)
                 result.created += 1
                 existing_ids[cache.gc_code] = cache.id
             else:
                 result.updated += 1
         except Exception as e:
             cell.rollback()
+            data.pop("_found_cleared", None)
             result.errors.append(_db_error(data, source, e))
             result.skipped += 1
 
@@ -2226,6 +2355,18 @@ def _link_extra_waypoints(
     return count
 
 
+def clear_all_caches(session: Session) -> int:
+    """#1415, "Clear database before loading": delete every cache of the
+    database of *session* with everything that belongs to it (logs,
+    waypoints, attributes, trackables, user notes, companion rows such as
+    custom fields) and commit. Returns how many caches were deleted."""
+    from opensak.db.cache_delete import delete_caches
+    codes = [c for (c,) in session.query(Cache.gc_code)]
+    deleted = delete_caches(session, codes)
+    session.commit()
+    return len(deleted)
+
+
 def clear_user_flags(session: Session) -> int:
     """#1415, "Clear all user flags first": clear the user flag of every
     cache in the database of *session* and commit. Returns how many were
@@ -2255,6 +2396,11 @@ class ImportResult:
         # #1415: the caches the import saved (new and updated), for the
         # steps after it (country / state / county lookup).
         self.gc_codes: set[str] = set()
+        # #1415: those of gc_codes the import added (were not in the
+        # database), for the lookup of locked location fields.
+        self.new_codes: set[str] = set()
+        # #1415, found status "always": caches set to not found.
+        self.found_cleared: int = 0
         # #1415, update mode: caches already in the database it left alone,
         # and new caches it didn't add (not in `skipped`, which counts
         # caches that could not be imported).
@@ -2290,6 +2436,8 @@ class ImportResult:
             lines.append(f"  Not updated    : {self.not_updated}")
         if self.not_added:
             lines.append(f"  Not added      : {self.not_added}")
+        if self.found_cleared:
+            lines.append(f"  Set not found  : {self.found_cleared}")
         if self.warnings:
             for w in self.warnings:
                 lines.append(f"  ⚠ {w}")
@@ -2370,12 +2518,15 @@ class _CustomValueImport:
 def _parse_gpx_to_data(
     gpx_path: Path,
     wpts_path: Optional[Path] = None,
+    found_symbol: str = FOUND_SYMBOL,
+    decode_html: bool = False,
 ) -> tuple[list[dict], list[dict], dict | None, list[str]]:
     """
     Parse a GPX file into raw data structures without touching the database.
 
     Returns (caches, extra_wpts, companion_wpts_data, errors).
     Used by import_zip to separate CPU-bound parsing from IO-bound DB writes.
+    *found_symbol*, *decode_html* (#1415): see _parse_wpt().
     """
     caches: list[dict] = []
     extra_wpts: list[dict] = []
@@ -2390,7 +2541,7 @@ def _parse_gpx_to_data(
 
             if local_tag == "wpt":
                 try:
-                    data = _parse_wpt(elem, creator)
+                    data = _parse_wpt(elem, creator, found_symbol, decode_html)
                     if data is not None:
                         caches.append(data)
                     else:
@@ -2456,6 +2607,10 @@ def import_gpx(
     source = gpx_path.name
     db_session = make_session(_bind_of(session))
     set_flag = options is not None and options.set_user_flag
+    locked = _locked_for(options)
+    exclude_wpts = options is not None and options.exclude_waypoints
+    found_status = options.found_status if options is not None else "found_only"
+    parse_options = _parse_options(options)
     kept_ids: set[int] = set()   # caches left alone (only flagged, update mode)
     not_added: set[str] = set()  # new caches the update mode left out
     file_time = (_gpx_file_time(gpx_path)
@@ -2487,7 +2642,7 @@ def import_gpx(
 
             if local_tag == "wpt":
                 try:
-                    data = _parse_wpt(elem, creator)
+                    data = _parse_wpt(elem, creator, **parse_options)
 
                     if data is not None:
                         batch.append(data)
@@ -2498,7 +2653,8 @@ def import_gpx(
                         # Attempt to parse as an additional waypoint
                         extra = _parse_extra_wpt(elem)
                         if extra is not None:
-                            extra_wpts.append(extra)
+                            if not exclude_wpts:   # #1415
+                                extra_wpts.append(extra)
                         else:
                             result.skipped += 1
                 except Exception as e:
@@ -2517,7 +2673,7 @@ def import_gpx(
                     batch = _apply_update_mode(db_session, batch, existing_ids, options,
                                                result, kept_ids, not_added, file_time)
                     _flush_cache_batch(db_session, batch, source, existing_ids, result,
-                                       set_flag)
+                                       set_flag, locked, found_status)
                     custom_values.collect(batch)
                     batch.clear()
                     db_session.commit()
@@ -2537,7 +2693,8 @@ def import_gpx(
                                    options, result, kept_ids)
         batch = _apply_update_mode(db_session, batch, existing_ids, options,
                                    result, kept_ids, not_added, file_time)
-        _flush_cache_batch(db_session, batch, source, existing_ids, result, set_flag)
+        _flush_cache_batch(db_session, batch, source, existing_ids, result, set_flag,
+                           locked, found_status)
         custom_values.collect(batch)
         batch.clear()
         db_session.commit()
@@ -2562,7 +2719,8 @@ def import_gpx(
             _report_unmatched_wpts(result, unmatched)
 
         # Process companion waypoint files (_wpts.gpx) if present
-        if wpts_path and wpts_path.exists():
+        # (#1415: not when the additional waypoints are excluded)
+        if wpts_path and wpts_path.exists() and not exclude_wpts:
             try:
                 wpts_tree = _parse_xml(wpts_path)
                 extra_data = _parse_extra_waypoints(wpts_tree)
@@ -2632,7 +2790,8 @@ def import_zip(
         parsed_files = []
         with ThreadPoolExecutor(max_workers=min(8, len(gpx_files))) as executor:
             futures = {
-                executor.submit(_parse_gpx_to_data, gpx_path, None): gpx_path
+                executor.submit(_parse_gpx_to_data, gpx_path, None,
+                                **_parse_options(options)): gpx_path
                 for gpx_path in gpx_files
             }
             for future in futures:
@@ -2656,6 +2815,9 @@ def import_zip(
         existing_ids = _load_existing_gc_map(db_session)
         custom_values = _CustomValueImport(db_session)
         set_flag = options is not None and options.set_user_flag
+        locked = _locked_for(options)
+        exclude_wpts = options is not None and options.exclude_waypoints
+        found_status = options.found_status if options is not None else "found_only"
         kept_ids: set[int] = set()   # caches left alone (only flagged, update mode)
         not_added: set[str] = set()  # new caches the update mode left out
         newer = options is not None and options.update_mode == "newer"
@@ -2673,7 +2835,7 @@ def import_zip(
                                                overall_result, kept_ids, not_added, file_time)
                     _flush_cache_batch(
                         db_session, chunk, source,
-                        existing_ids, overall_result, set_flag,
+                        existing_ids, overall_result, set_flag, locked, found_status,
                     )
                     custom_values.collect(chunk)
                     db_session.commit()
@@ -2685,7 +2847,7 @@ def import_zip(
                     custom_values.report(overall_result)
                     return overall_result
 
-                if extra_wpts:
+                if extra_wpts and not exclude_wpts:   # #1415
                     seen: set = set()
                     unique_wpts: list = []
                     for wp in extra_wpts:
@@ -2704,7 +2866,7 @@ def import_zip(
             custom_values.report(overall_result)
 
             # Step 3: Link all companion files against the now-complete cache table.
-            for companion_path in companions:
+            for companion_path in [] if exclude_wpts else companions:   # #1415
                 try:
                     wpts_tree = _parse_xml(companion_path)
                     companion_data = _parse_extra_waypoints(wpts_tree)

@@ -7,8 +7,11 @@ when the import starts. Files are imported sequentially in a background
 thread.
 
 The target database, the file and folder list and the import options
-(#1415: update mode, user flag, country / state / county lookup; #520:
-move the files to the trash) can be saved under a name and loaded again (see
+(#1415: update mode, locked fields, found status, additional waypoints,
+show summary, clear database, macro after the import, user flag, country / state / county
+lookup, found symbol, update symbol, decode HTML entities, keep the
+selected cache; #520: move the files to the trash) can be saved under a
+name and loaded again (see
 opensak.importer.gpx_import_settings); the settings of the most recent
 import are restored when the dialog opens.
 """
@@ -17,28 +20,83 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QFileDialog, QProgressBar,
     QTextEdit, QListWidget, QListWidgetItem,
     QAbstractItemView, QComboBox, QCheckBox, QGroupBox, QRadioButton,
-    QButtonGroup, QWidget,
+    QButtonGroup, QWidget, QDialog, QDialogButtonBox, QGridLayout, QLineEdit,
 )
 
 from opensak.gui.settings import get_settings
+from opensak.gui.icon import OpenSAKMessageBox as QMessageBox
 from opensak.lang import tr
 from opensak.gui.dialogs.widgets import WorkerGuardMixin, clamp_dialog_height_to_screen
 from opensak.gui.dialogs.file_export_dialog import SavedSettingsDialog
 from opensak.utils.cancel import CancelFlag
 from opensak.importer.gpx_import_settings import (
-    LOCATION_FIELDS, UPDATE_MODES, GpxImportOptions, GpxImportProfile, GpxImportSettings,
+    FOUND_STATUS_MODES, FOUND_SYMBOL, LOCATION_FIELDS, LOCKABLE_FIELDS, UPDATE_MODES, WAYPOINT_MODES,
+    GpxImportOptions, GpxImportProfile, GpxImportSettings,
     before_import,
     files_to_trash, folder_import_files, import_file, move_to_trash,
 )
 
 if TYPE_CHECKING:
     from opensak.gui.dialogs.update_location_dialog import ReverseGeocodeWorker
+
+def locked_field_label(name: str) -> str:
+    """The text of a field of GpxImportOptions.locked_fields (#1415)."""
+    keys = {
+        "name": "col_name", "cache_type": "import_lock_cache_type",
+        "container": "col_container", "coordinates": "detail_coords",
+        "difficulty": "import_lock_difficulty", "terrain": "import_lock_terrain",
+        "placed_by": "col_placed_by", "owner": "import_lock_owner",
+        "hidden_date": "col_hidden_date", "status": "import_lock_status",
+        "country": "col_country", "state": "col_state", "county": "col_county",
+        "descriptions": "import_lock_descriptions", "hint": "col_hints",
+        "attributes": "filter_tab_attributes", "trackables": "col_trackables",
+    }
+    return tr(keys[name])
+
+
+class LockedFieldsDialog(QDialog):
+    """#1415, GSAK's "Lock fields": choose the fields an import leaves as
+    they are on caches already in the database."""
+
+    COLUMNS = 3
+
+    def __init__(self, locked: tuple[str, ...], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(tr("import_lock_dialog_title"))
+        layout = QVBoxLayout(self)
+        hint = QLabel(tr("import_lock_dialog_hint"))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        grid = QGridLayout()
+        self._checks: dict[str, QCheckBox] = {}
+        for i, name in enumerate(LOCKABLE_FIELDS):
+            chk = QCheckBox(locked_field_label(name))
+            chk.setChecked(name in locked)
+            self._checks[name] = chk
+            grid.addWidget(chk, i // self.COLUMNS, i % self.COLUMNS)
+        layout.addLayout(grid)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        clear_btn = buttons.addButton(tr("import_lock_clear"),
+                                      QDialogButtonBox.ButtonRole.ResetRole)
+        clear_btn.clicked.connect(self._clear)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _clear(self) -> None:
+        for chk in self._checks.values():
+            chk.setChecked(False)
+
+    def locked_fields(self) -> tuple[str, ...]:
+        return tuple(n for n in LOCKABLE_FIELDS if self._checks[n].isChecked())
+
 
 class ImportWorker(QThread):
     """Imports a list of files sequentially in a background thread."""
@@ -48,6 +106,7 @@ class ImportWorker(QThread):
     progress      = Signal(int)          # cache count within current file
     total         = Signal(int)          # total wpt count for current file (-1 = unknown)
     flags_cleared = Signal(int)          # #1415: user flags cleared before the files
+    caches_deleted = Signal(int)         # #1415: caches deleted before the files
     start_failed  = Signal(str)          # the steps before the files failed; nothing imported
     files_trashed = Signal(list, list)   # #520: (paths moved to the trash, errors of kept files)
     # Completion is reported via QThread.finished (emitted after run() returns
@@ -87,12 +146,14 @@ class ImportWorker(QThread):
         if self.options is not None and self.options.has_steps_before:
             try:
                 with _session() as session:
-                    cleared = before_import(session, self.options)
+                    before = before_import(session, self.options)
             except Exception as e:
                 self.start_failed.emit(str(e) or type(e).__name__)
                 return
-            if cleared:
-                self.flags_cleared.emit(cleared)
+            if before.caches_deleted:
+                self.caches_deleted.emit(before.caches_deleted)
+            if before.flags_cleared:
+                self.flags_cleared.emit(before.flags_cleared)
 
         done: list = []   # (path, ImportResult or None) for "Delete files"
         for i, path in enumerate(self.paths):
@@ -181,6 +242,15 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         # #1415: the caches the running import saved, and its options —
         # the location lookup afterwards works on these.
         self._imported_codes: set[str] = set()
+        self._new_codes: set[str] = set()   # those of them the import added
+        # #1415, "Show summary" off: something the user must see happened
+        # (errors, warnings, failed files), so the dialog stays open.
+        self._had_problems = False
+        self._post_macro = ""   # the macro chosen in the options (#1415)
+        # #1415: the macro to run when the dialog closes (set by a finished
+        # import, read by the main window after exec()).
+        self.post_macro_to_run: Path | None = None
+        self._locked_fields: tuple[str, ...] = ()
         self._run_options = GpxImportOptions()
         self._db_combo: QComboBox | None = None
         self._setup_ui()
@@ -309,6 +379,71 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         mode_row.addStretch()
         box.addLayout(mode_row)
 
+        # GSAK's "Found status update".
+        found_row = QHBoxLayout()
+        found_row.addWidget(QLabel(tr("import_opt_found_status")))
+        self._found_combo = QComboBox()
+        found_texts = {
+            "found_only": tr("import_found_found_only"),
+            "always":     tr("import_found_always"),
+            "never":      tr("import_found_never"),
+        }
+        for mode in FOUND_STATUS_MODES:
+            self._found_combo.addItem(found_texts[mode], userData=mode)
+        self._found_combo.setToolTip(tr("import_opt_found_status_tip"))
+        found_row.addWidget(self._found_combo)
+        found_row.addStretch()
+        box.addLayout(found_row)
+
+        # GSAK's "Found symbol" and "Update symbol".
+        sym_row = QHBoxLayout()
+        sym_label = QLabel(tr("import_opt_found_symbol"))
+        sym_label.setToolTip(tr("import_opt_found_symbol_tip"))
+        sym_row.addWidget(sym_label)
+        self._found_symbol_edit = QLineEdit()
+        self._found_symbol_edit.setPlaceholderText(FOUND_SYMBOL)
+        self._found_symbol_edit.setToolTip(tr("import_opt_found_symbol_tip"))
+        self._found_symbol_edit.setMaximumWidth(200)
+        sym_row.addWidget(self._found_symbol_edit)
+        sym_row.addSpacing(12)
+        self._chk_update_symbol = QCheckBox(tr("import_opt_update_symbol"))
+        self._chk_update_symbol.setToolTip(tr("import_opt_update_symbol_tip"))
+        sym_row.addWidget(self._chk_update_symbol)
+        sym_row.addStretch()
+        box.addLayout(sym_row)
+
+        # GSAK's "Additional waypoints".
+        wpt_row = QHBoxLayout()
+        wpt_row.addWidget(QLabel(tr("import_opt_waypoints")))
+        self._wpt_combo = QComboBox()
+        wpt_texts = {
+            "child":   tr("import_wpts_child"),
+            "exclude": tr("import_wpts_exclude"),
+        }
+        for mode in WAYPOINT_MODES:
+            self._wpt_combo.addItem(wpt_texts[mode], userData=mode)
+        self._wpt_combo.setToolTip(tr("import_opt_waypoints_tip"))
+        wpt_row.addWidget(self._wpt_combo)
+        wpt_row.addStretch()
+        box.addLayout(wpt_row)
+
+        # GSAK's "Lock fields": fields an import leaves as they are on caches
+        # already in the database.
+        lock_row = QHBoxLayout()
+        lock_label = QLabel(tr("import_opt_lock_fields"))
+        lock_label.setToolTip(tr("import_opt_lock_fields_tip"))
+        lock_row.addWidget(lock_label)
+        self._lock_summary = QLabel()
+        self._lock_summary.setWordWrap(True)
+        self._lock_summary.setToolTip(tr("import_opt_lock_fields_tip"))
+        lock_row.addWidget(self._lock_summary, 1)
+        self._lock_btn = QPushButton(tr("import_lock_choose"))
+        self._lock_btn.setToolTip(tr("import_opt_lock_fields_tip"))
+        self._lock_btn.clicked.connect(self._choose_locked_fields)
+        lock_row.addWidget(self._lock_btn)
+        box.addLayout(lock_row)
+        self._show_locked_fields()
+
         self._chk_set_user_flag = QCheckBox(tr("import_opt_set_user_flag"))
         self._chk_set_user_flag.setToolTip(tr("import_opt_set_user_flag_tip"))
         box.addWidget(self._chk_set_user_flag)
@@ -341,6 +476,43 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         hint_row.addSpacing(20)
         hint_row.addWidget(hint, 1)
         box.addLayout(hint_row)
+
+        # GSAK's "Clear database before loading": asked again before each
+        # import, never restored from "last used".
+        self._chk_clear_db = QCheckBox(tr("import_opt_clear_database"))
+        self._chk_clear_db.setToolTip(tr("import_opt_clear_database_tip"))
+        box.addWidget(self._chk_clear_db)
+
+        # GSAK's "Post load macro".
+        macro_row = QHBoxLayout()
+        macro_label = QLabel(tr("import_opt_post_macro"))
+        macro_label.setToolTip(tr("import_opt_post_macro_tip"))
+        macro_row.addWidget(macro_label)
+        self._post_macro_label = QLabel()
+        macro_row.addWidget(self._post_macro_label, 1)
+        self._post_macro_btn = QPushButton(tr("import_browse"))
+        self._post_macro_btn.clicked.connect(self._choose_post_macro)
+        macro_row.addWidget(self._post_macro_btn)
+        self._post_macro_clear = QPushButton("✕")
+        self._post_macro_clear.setToolTip(tr("import_post_macro_clear_tip"))
+        self._post_macro_clear.setFixedWidth(self._post_macro_clear.sizeHint().height())
+        self._post_macro_clear.clicked.connect(lambda: self._set_post_macro(""))
+        macro_row.addWidget(self._post_macro_clear)
+        box.addLayout(macro_row)
+        self._set_post_macro("")
+
+        # GSAK's "Show summary".
+        self._chk_show_summary = QCheckBox(tr("import_opt_show_summary"))
+        self._chk_show_summary.setToolTip(tr("import_opt_show_summary_tip"))
+        box.addWidget(self._chk_show_summary)
+
+        # GSAK's "Decode HTML entities" and "Keep current cache focus".
+        self._chk_decode_html = QCheckBox(tr("import_opt_decode_html"))
+        self._chk_decode_html.setToolTip(tr("import_opt_decode_html_tip"))
+        box.addWidget(self._chk_decode_html)
+        self._chk_keep_focus = QCheckBox(tr("import_opt_keep_focus"))
+        self._chk_keep_focus.setToolTip(tr("import_opt_keep_focus_tip"))
+        box.addWidget(self._chk_keep_focus)
 
         # #1415: country / state / county from the coordinates of the
         # imported caches (GSAK's County/State update, without letter codes).
@@ -375,8 +547,77 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         from opensak.utils import flags
         self._loc_row.setVisible(flags.reverse_geocoding)
 
+        # GSAK's "Use defaults": the options only, not the database or files.
+        reset_row = QHBoxLayout()
+        reset_row.addStretch()
+        self._reset_btn = QPushButton(tr("import_opt_reset"))
+        self._reset_btn.setToolTip(tr("import_opt_reset_tip"))
+        self._reset_btn.clicked.connect(self._reset_options)
+        reset_row.addWidget(self._reset_btn)
+        box.addLayout(reset_row)
+
         self._update_option_states()
         return group
+
+    def _reset_options(self) -> None:
+        """#1415: all options back to their defaults (GSAK's "Use defaults");
+        the database and the file list stay."""
+        self._apply_options(GpxImportOptions())
+
+    @property
+    def keep_focus(self) -> bool:
+        """#1415, "Keep the selected cache": the main window selects the
+        cache it showed before, after an import that changed the list."""
+        return self._run_options.keep_focus and self._any_success
+
+    def _set_post_macro(self, path: str) -> None:
+        """#1415: show *path* as the macro to run after the import."""
+        self._post_macro = path
+        self._post_macro_label.setText(Path(path).name if path else tr("import_lock_none"))
+        self._post_macro_label.setToolTip(path or tr("import_opt_post_macro_tip"))
+        self._post_macro_clear.setEnabled(bool(path))
+
+    def _choose_post_macro(self) -> None:
+        from opensak.macro.permissions import macros_dir
+        start = str(Path(self._post_macro).parent) if self._post_macro else str(macros_dir())
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("import_post_macro_choose_title"), start, "Lua (*.lua)")
+        if path:
+            self._set_post_macro(str(Path(path)))
+
+    def _queue_post_macro(self) -> None:
+        """#1415: after an import that went through (something imported, not
+        cancelled), remember the macro to run when the dialog closes. It
+        runs on the open database, so not after an import into another one."""
+        path = self._run_options.post_macro
+        cancelled = self._import_cancel is not None and self._import_cancel.is_set()
+        if not path or not self._any_success or cancelled:
+            return
+        from opensak.db.manager import get_db_manager
+        active = get_db_manager().active_path
+        if (self._target_db_path is not None and active is not None
+                and Path(self._target_db_path).resolve() != Path(active).resolve()):
+            self._append_log(tr("import_post_macro_other_db", name=Path(path).name))
+            return
+        if not Path(path).is_file():
+            self._append_log(tr("import_post_macro_missing", path=path))
+            self._had_problems = True
+            return
+        self.post_macro_to_run = Path(path)
+        if self._run_options.show_summary:
+            self._append_log(tr("import_post_macro_queued", name=Path(path).name))
+
+    def _show_locked_fields(self) -> None:
+        """The locked fields as text next to the "Choose…" button."""
+        self._lock_summary.setText(
+            ", ".join(locked_field_label(f) for f in self._locked_fields)
+            or tr("import_lock_none"))
+
+    def _choose_locked_fields(self) -> None:
+        dlg = LockedFieldsDialog(self._locked_fields, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._locked_fields = dlg.locked_fields()
+            self._show_locked_fields()
 
     def _update_option_states(self) -> None:
         on = self._chk_set_user_flag.isChecked()
@@ -397,6 +638,16 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             location_fields=tuple(n for n in LOCATION_FIELDS if self._chk_loc[n].isChecked()),
             location_only_empty=not self._rb_loc_always.isChecked(),
             update_mode=self._mode_combo.currentData() or "always",
+            locked_fields=self._locked_fields,
+            found_status=self._found_combo.currentData() or "found_only",
+            additional_waypoints=self._wpt_combo.currentData() or "child",
+            show_summary=self._chk_show_summary.isChecked(),
+            clear_database=self._chk_clear_db.isChecked(),
+            post_macro=self._post_macro,
+            decode_html=self._chk_decode_html.isChecked(),
+            found_symbol=self._found_symbol_edit.text().strip() or FOUND_SYMBOL,
+            update_symbol=self._chk_update_symbol.isChecked(),
+            keep_focus=self._chk_keep_focus.isChecked(),
         )
 
     def _apply_options(self, options: GpxImportOptions) -> None:
@@ -404,7 +655,20 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._chk_flag_only_matched.setChecked(options.user_flag_only_matched)
         self._chk_clear_user_flags.setChecked(options.clear_user_flags)
         self._chk_delete_files.setChecked(options.delete_files)
+        self._chk_show_summary.setChecked(options.show_summary)
+        self._chk_clear_db.setChecked(options.clear_database)
+        self._set_post_macro(options.post_macro)
+        self._chk_decode_html.setChecked(options.decode_html)
+        self._found_symbol_edit.setText(options.found_symbol)
+        self._chk_update_symbol.setChecked(options.update_symbol)
+        self._chk_keep_focus.setChecked(options.keep_focus)
         self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(options.update_mode)))
+        self._found_combo.setCurrentIndex(
+            max(0, self._found_combo.findData(options.found_status)))
+        self._wpt_combo.setCurrentIndex(
+            max(0, self._wpt_combo.findData(options.additional_waypoints)))
+        self._locked_fields = tuple(options.locked_fields)
+        self._show_locked_fields()
         for name, chk in self._chk_loc.items():
             chk.setChecked(name in options.location_fields)
         (self._rb_loc_empty if options.location_only_empty
@@ -581,6 +845,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             self._log.clear()
             self._append_log(tr("import_folder_empty"))
             return
+        if self._chk_clear_db.isChecked() and not self._confirm_clear_database():
+            return
 
         self._import_btn.setEnabled(False)
         self._browse_btn.setEnabled(False)
@@ -598,6 +864,9 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._any_success = False
         self._failed_rows = set()
         self._imported_codes = set()
+        self._new_codes = set()
+        self._had_problems = False
+        self.post_macro_to_run = None
         self._run_options = self._collect_options()
         self._log.clear()
 
@@ -619,6 +888,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
                                     options=self._run_options)
         self._import_cancel = self._worker.cancel
         self._worker.flags_cleared.connect(self._on_flags_cleared)
+        self._worker.caches_deleted.connect(self._on_caches_deleted)
         self._worker.start_failed.connect(self._on_start_failed)
         self._worker.files_trashed.connect(self._on_files_trashed)
         self._worker.file_started.connect(self._on_file_started)
@@ -640,6 +910,36 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._worker.finished.connect(self._on_worker_finished)
         self._worker.finished.connect(self._worker.deleteLater)
         self._worker.start()
+
+    def _confirm_clear_database(self) -> bool:
+        """#1415: "Clear database before loading" deletes every cache of the
+        target database — ask each time, naming the database and the count.
+        No is the default."""
+        from opensak.db.database import session_on
+        from opensak.db.models import Cache
+        target = (self._db_combo.currentData()
+                  if self._db_combo is not None and self._db_combo.count() > 0 else None)
+        name = (self._db_combo.currentText()
+                if self._db_combo is not None and self._db_combo.count() > 0 else "")
+        try:
+            with session_on(target) as session:
+                count = session.query(Cache).count()
+        except Exception:
+            count = -1
+        if count == 0:
+            return True
+        reply = QMessageBox.warning(
+            self, tr("import_clear_db_title"),
+            tr("import_clear_db_confirm", name=name, count=count if count >= 0 else "?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes
+
+    def _on_caches_deleted(self, count: int) -> None:
+        self._append_log(tr("import_caches_deleted", count=count))
+        # The grid must drop them even if no file imports.
+        self._any_success = True
 
     def _on_file_started(self, index: int, name: str) -> None:
         row = self._run_rows[index]
@@ -687,6 +987,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             lines.append(f"  {tr('import_not_updated'):<20} {result.not_updated}")
         if result.not_added:
             lines.append(f"  {tr('import_not_added'):<20} {result.not_added}")
+        if result.found_cleared:
+            lines.append(f"  {tr('import_found_cleared'):<20} {result.found_cleared}")
         # Issue #648: the importer's warnings (waypoints without a cache,
         # .loc files, unknown custom fields) were never shown here.
         if result.warnings:
@@ -699,10 +1001,13 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
                 lines.append(f"    - {e}")
 
         self._append_log("\n".join(lines))
+        if result.errors or result.warnings:
+            self._had_problems = True
 
         if result.created > 0 or result.updated > 0 or result.flag_only > 0:
             self._any_success = True
         self._imported_codes |= result.gc_codes
+        self._new_codes |= result.new_codes
 
     def _on_flags_cleared(self, count: int) -> None:
         self._append_log(tr("import_user_flags_cleared", count=count))
@@ -716,6 +1021,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             self._append_log(tr("import_files_trashed", count=len(trashed)))
         for e in errors:
             self._append_log(tr("import_trash_failed", error=e))
+        if errors:
+            self._had_problems = True
         gone = set(trashed)
         for row in reversed(range(len(self._selected_paths))):
             path = self._selected_paths[row]
@@ -733,6 +1040,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
 
     def _on_start_failed(self, msg: str) -> None:
         self._append_log(tr("import_start_failed", error=msg))
+        self._had_problems = True
 
     def _on_file_error(self, index: int, msg: str) -> None:
         path = self._run_paths[index]
@@ -740,12 +1048,14 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._failed_rows.add(row)
         self._set_row_icon(row, "❌")
         self._append_log(f"{tr('import_failed')} {path.name}\n{msg}")
+        self._had_problems = True
 
     def _on_all_done(self) -> None:
         self._progress.setVisible(False)
 
         cancelled = self._import_cancel is not None and self._import_cancel.is_set()
         if cancelled:
+            self._had_problems = True
             self._append_log(tr("import_cancelled"))
         else:
             self._append_log(tr("import_all_done", count=len(self._run_paths)))
@@ -766,6 +1076,18 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             self._import_btn.setEnabled(True)
             self._close_btn.setText(tr("close"))
             self._close_btn.setEnabled(True)
+            self._close_if_quiet()
+
+    def _close_if_quiet(self) -> None:
+        """#1415, "Show summary" off: close the dialog once everything is
+        done, unless there is something to read (errors, warnings, failed
+        files, cancelled). Queued, so the workers' finished handlers run
+        first; the main window's status bar then shows the result.
+        Everything is done here, so the macro after the import is queued
+        first."""
+        self._queue_post_macro()
+        if not self._run_options.show_summary and not self._had_problems:
+            QTimer.singleShot(0, self.accept)
 
     def _start_geocoding(self) -> None:
         from opensak.gui.dialogs.update_location_dialog import ReverseGeocodeWorker
@@ -778,7 +1100,9 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         options = self._run_options
         rows = rows_for_codes(self._imported_codes, self._target_db_path,
                               fields=options.location_fields,
-                              only_empty=options.location_only_empty)
+                              only_empty=options.location_only_empty,
+                              locked=options.locked_location_fields(),
+                              new_codes=self._new_codes)
 
         if not rows:
             self._finish_geocoding()
@@ -819,6 +1143,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         ))
         if result.updated > 0:
             self.import_completed.emit()
+        if result.errors or getattr(result, "cancelled", False):
+            self._had_problems = True
         self._finish_geocoding()
 
     def _finish_geocoding(self) -> None:
@@ -831,6 +1157,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         # Issue #802: revert Close back from its "Cancel" state.
         self._close_btn.setText(tr("close"))
         self._close_btn.setEnabled(True)
+        self._close_if_quiet()
 
     def _on_worker_finished(self) -> None:
         """run() has returned and the thread has stopped — only now is it

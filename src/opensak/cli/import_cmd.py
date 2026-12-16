@@ -75,7 +75,7 @@ class _Progress:
 def _import_gpx(args: argparse.Namespace, files: list[Path], db, out: TextIO,
                 err: TextIO) -> int:
     from opensak.importer.gpx_import_service import run_gpx_import
-    from opensak.importer.gpx_import_settings import GpxImportOptions
+    from opensak.importer.gpx_import_settings import FOUND_SYMBOL, GpxImportOptions
 
     options = GpxImportOptions(
         set_user_flag=args.set_user_flag,
@@ -85,6 +85,13 @@ def _import_gpx(args: argparse.Namespace, files: list[Path], db, out: TextIO,
         location_fields=args.location_fields,
         location_only_empty=not args.location_always,
         update_mode=args.update_mode,
+        locked_fields=args.lock_fields,
+        found_status=args.found_status,
+        additional_waypoints=args.waypoints,
+        clear_database=args.clear_database,
+        found_symbol=args.found_symbol.strip() or FOUND_SYMBOL,
+        update_symbol=not args.keep_symbol,
+        decode_html=args.decode_html,
     )
     progress = _Progress(err, not (args.quiet or args.json))
     report = run_gpx_import(files, db.path, options=options, progress_cb=progress)
@@ -111,11 +118,13 @@ def _import_gpx(args: argparse.Namespace, files: list[Path], db, out: TextIO,
         "flag_only": report.total("flag_only"),
         "not_added": report.total("not_added"),
         "not_updated": report.total("not_updated"),
+        "found_cleared": report.total("found_cleared"),
         "skipped": report.total("skipped"),
         "waypoints": report.total("waypoints"),
         "errors": report.errors,
         **({"error": report.error} if report.error else {}),
         "user_flags_cleared": report.flags_cleared,
+        "caches_deleted": report.caches_deleted,
         "trashed": [str(p) for p in report.trashed],
         "trash_errors": report.trash_errors,
         "files": [
@@ -128,6 +137,7 @@ def _import_gpx(args: argparse.Namespace, files: list[Path], db, out: TextIO,
                     "flag_only": f.result.flag_only,
                     "not_added": f.result.not_added,
                     "not_updated": f.result.not_updated,
+                    "found_cleared": f.result.found_cleared,
                     "skipped": f.result.skipped,
                     "waypoints": f.result.waypoints,
                     "errors": f.result.errors,
