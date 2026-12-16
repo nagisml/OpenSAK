@@ -28,6 +28,12 @@ A layer with offline=False comes from a provider whose terms do not allow
 keeping tiles on the device (Esri: caching only while connected); the proxy
 never writes its tiles to disk. API keys are added by the proxy, so a key is
 never in the page or in Leaflet's tile URLs.
+
+Large labels (#1417): a provider's tiles carry their labels as a fixed number
+of pixels, which can be too small to read on a high-resolution screen. Where
+the provider also serves 512 px "high-DPI" tiles (Thunderforest's "@2x"), a
+second layer with large_labels=True shows each of them as one tile one zoom
+level lower, so all text and symbols are drawn twice as large.
 """
 
 from __future__ import annotations
@@ -93,12 +99,17 @@ class MapLayer:
     bounds: Optional[tuple[float, float, float, float]] = None
     key_provider: Optional[str] = None
     offline: bool = True
+    # *url* serves 512 px tiles, shown one zoom level lower (#1417)
+    large_labels: bool = False
 
     @property
     def name(self) -> str:
         """Localised display name, e.g. "swisstopo – Aerial imagery"."""
         kind = tr(_KIND_KEYS[self.kind])
-        return f"{self.provider} – {kind}"
+        name = f"{self.provider} – {kind}"
+        if self.large_labels:
+            name += f" ({tr('map_layer_large_labels')})"
+        return name
 
     @property
     def label(self) -> str:
@@ -254,6 +265,20 @@ LAYERS: tuple[MapLayer, ...] = (
         'Maps © <a href="https://www.thunderforest.com/">Thunderforest</a>, Data ' + _OSM_ATTR,
         max_native_zoom=19, key_provider="thunderforest",
     ),
+    # The same two maps as 512 px high-DPI tiles with all labels twice as
+    # large (#1417). Each tile costs one request, like a normal one.
+    MapLayer(
+        "thunderforest_outdoors_large", "Thunderforest Outdoors", KIND_TOPO,
+        "https://tile.thunderforest.com/outdoors/{z}/{x}/{y}@2x.png?apikey={key}",
+        'Maps © <a href="https://www.thunderforest.com/">Thunderforest</a>, Data ' + _OSM_ATTR,
+        max_native_zoom=19, key_provider="thunderforest", large_labels=True,
+    ),
+    MapLayer(
+        "thunderforest_cycle_large", "OpenCycleMap", KIND_MAP,
+        "https://tile.thunderforest.com/cycle/{z}/{x}/{y}@2x.png?apikey={key}",
+        'Maps © <a href="https://www.thunderforest.com/">Thunderforest</a>, Data ' + _OSM_ATTR,
+        max_native_zoom=19, key_provider="thunderforest", large_labels=True,
+    ),
 )
 
 _BY_ID = {layer.id: layer for layer in LAYERS}
@@ -288,6 +313,13 @@ def layer_js_defs(layers: list[MapLayer]) -> list[dict]:
         }
         if layer.subdomains:
             options["subdomains"] = layer.subdomains
+        if layer.large_labels:
+            # A 512 px tile at map zoom z is the provider's tile of zoom z-1.
+            # At map zoom 0 Leaflet then shrinks the zoom-0 tile instead of
+            # asking for zoom -1.
+            options["tileSize"] = 512
+            options["zoomOffset"] = -1
+            options["minNativeZoom"] = 1
         if layer.bounds:
             s, w, n, e = layer.bounds
             options["bounds"] = [[s, w], [n, e]]
