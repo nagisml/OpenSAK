@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from opensak.importer import ImportResult
 
 # File types a folder entry imports.
-FOLDER_IMPORT_SUFFIXES = (".gpx", ".zip")
+FOLDER_IMPORT_SUFFIXES = (".gpx", ".zip", ".ggz")
 
 # #1415: the fields the lookup after an import can fill (same order as
 # opensak.geo.reverse_geocode.LOCATION_FIELDS, which is not imported here to
@@ -269,7 +269,7 @@ class GpxImportSettings:
 
     database: str = ""        # path of the target database ("" = active one)
     files: list[str] = field(default_factory=list)   # files to import
-    # Folders to import every GPX / zip file of (not subfolders); the files
+    # Folders to import every GPX / zip / GGZ file of (not subfolders); the files
     # are looked up at each import, so new ones are picked up.
     folders: list[str] = field(default_factory=list)
     # Saved next to the keys above, not nested, so they stay readable.
@@ -321,7 +321,7 @@ class GpxImportProfile(FileExportProfile):
 
 
 def folder_import_files(folder: Path) -> list[Path]:
-    """Return the files a folder entry imports: every GPX / zip file
+    """Return the files a folder entry imports: every GPX / zip / GGZ file
     directly in *folder* (not in subfolders), sorted by name. Companion
     waypoint files are left out when a main cache GPX is there — the
     import picks them up next to that file.
@@ -445,8 +445,8 @@ def import_file(
     should_cancel: Optional[Callable[[], bool]] = None,
     options: Optional[GpxImportOptions] = None,
 ) -> "ImportResult":
-    """Import one GPX file (with its companion waypoints file) or PQ zip
-    into the database of *session* (default: the active one). Raises
+    """Import one GPX file (with its companion waypoints file), PQ zip or
+    GGZ into the database of *session* (default: the active one). Raises
     ValueError for another file type. *should_cancel* and *options*: see
     import_gpx(); run before_import() first, once per import."""
     from opensak.importer import import_gpx, import_zip
