@@ -114,6 +114,7 @@ class GpxImportReport:
     # The steps before the first file failed; no file was imported.
     error: str = ""
     flags_cleared: int = 0   # user flags cleared before the import
+    caches_deleted: int = 0  # #1415: caches deleted before the import
     # #520 "Delete files when finished": the files moved to the trash, and
     # one message per file that was kept because it couldn't go there.
     trashed: list[Path] = field(default_factory=list)
@@ -152,9 +153,12 @@ class GpxImportReport:
             lines.append(f"  {f.path.name}: {r.created} new, {r.updated} updated, "
                          f"{_flag_only_text(r.flag_only)}"
                          f"{_mode_text(r.not_added, r.not_updated)}"
+                         f"{_found_cleared_text(r.found_cleared)}"
                          f"{r.skipped} skipped, {r.waypoints} waypoints, "
                          f"{len(r.errors)} errors")
             lines.extend(f"    - {e}" for e in r.errors_shown())
+        if self.caches_deleted:
+            lines.append(f"  Caches deleted first: {self.caches_deleted}")
         if self.flags_cleared:
             lines.append(f"  User flags cleared first: {self.flags_cleared}")
         if self.error:
@@ -165,6 +169,7 @@ class GpxImportReport:
             lines.append(f"  Total: {self.total('created')} new, {self.total('updated')} "
                          f"updated, {_flag_only_text(self.total('flag_only'))}"
                          f"{_mode_text(self.total('not_added'), self.total('not_updated'))}"
+                         f"{_found_cleared_text(self.total('found_cleared'))}"
                          f"{self.total('skipped')} skipped, "
                          f"{self.total('waypoints')} waypoints")
         if self.locations is not None:
@@ -185,6 +190,12 @@ def _mode_text(not_added: int, not_updated: int) -> str:
     """The update mode's part of a summary line, "" when it left nothing out."""
     text = f"{not_added} not added, " if not_added else ""
     return text + (f"{not_updated} not updated, " if not_updated else "")
+
+
+def _found_cleared_text(count: int) -> str:
+    """The "set to not found" part of a summary line (#1415, found status
+    "always"), "" when there are none."""
+    return f"{count} set to not found, " if count else ""
 
 
 def _flag_only_text(count: int) -> str:
@@ -218,7 +229,9 @@ def run_gpx_import(
     if options is not None and options.has_steps_before:
         try:
             with session_on(db_path) as session:
-                report.flags_cleared = before_import(session, options)
+                before = before_import(session, options)
+            report.caches_deleted = before.caches_deleted
+            report.flags_cleared = before.flags_cleared
         except Exception as exc:
             logger.warning("GPX import into %s: the steps before the import failed",
                            db_path, exc_info=True)
@@ -280,11 +293,15 @@ def after_import(report: GpxImportReport, geocode: Optional[bool] = None,
         from opensak.geo.reverse_geocode import reverse_geocode, rows_for_codes
         try:
             codes: set[str] = set()
+            new_codes: set[str] = set()
             for f in report.files:
                 if f.result is not None:
                     codes |= f.result.gc_codes
+                    new_codes |= f.result.new_codes
             rows = rows_for_codes(codes, report.database, fields=options.location_fields,
-                                  only_empty=options.location_only_empty)
+                                  only_empty=options.location_only_empty,
+                                  locked=options.locked_location_fields(),
+                                  new_codes=new_codes)
             if rows:
                 report.locations = reverse_geocode(
                     rows, report.database, fields=options.location_fields,
