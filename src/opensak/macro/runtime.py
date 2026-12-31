@@ -204,6 +204,7 @@ from opensak.macro.permissions import (
     with_grant,
     write_denied_reason,
 )
+from opensak.macro.program_settings import read_program_settings
 from opensak.macro.sql import (
     MAX_ROWS,
     QUERY_TIMEOUT_S,
@@ -8111,6 +8112,26 @@ API: tuple[ApiFunction, ...] = (
         since=5,
         bind=lambda rt, lua: lambda: rt._macro_info_table(lua),
         returns=("opensak.MacroInfo", "The header values."),
+    ),
+    ApiFunction(
+        name="program_settings",
+        description="The user's OpenSAK settings that a macro may need, e.g. to "
+                    "show distances in the unit chosen in Settings (see Program "
+                    "settings for the keys). A setting the user never changed "
+                    "has its default. Read-only: the table is a copy, and the "
+                    "settings are read again on each call. Settings with "
+                    "private data, such as the e-mail account and folders, are "
+                    "left out. A macro's own settings are in "
+                    "opensak.settings.load().",
+        example='local s = opensak.program_settings()\n'
+                'local km = opensak.coords.distance("N47 22.123 E008 32.456", "N47 23.000 E008 33.000")\n'
+                'if s.use_miles then\n'
+                '    print(string.format("%.1f mi", km * 0.621371))\n'
+                'else\n'
+                '    print(string.format("%.1f km", km))\nend',
+        since=6,
+        bind=lambda rt, lua: lambda: lua.table_from(read_program_settings()),
+        returns=("opensak.ProgramSettings", "The settings."),
     ),
     ApiFunction(
         name="run_macro",

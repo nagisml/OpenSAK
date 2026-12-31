@@ -63,6 +63,7 @@ from opensak.macro.metadata import (
     PERMISSIONS,
     read_metadata,
 )
+from opensak.macro.program_settings import PROGRAM_SETTINGS
 from opensak.macro.runtime import API, API_VERSION, FILTER_KEY_DOCS, ApiFunction, Param
 from opensak.utils.flags import BETA_ONLY
 from opensak.macro.sql import INSERT_COLUMNS, PROTECTED_COLUMNS, WRITABLE_TABLES
@@ -434,6 +435,22 @@ _NET_BETA = ("Beta: only available while the `lua-macro-net` feature flag "
              "is on, as it is in beta builds; check with `if opensak.get_url then`. "
              "Each web site needs the user's approval, given per macro "
              "(see Web sites).")
+
+
+def _program_settings_section() -> list[str]:
+    lines = [
+        "## Program settings",
+        "",
+        "Keys of the table returned by `opensak.program_settings()`. Every key "
+        "always has a value.",
+        "",
+        "| Key | Type | Meaning |",
+        "|---|---|---|",
+    ]
+    lines += [f"| `{p.name}` | `{_cell(p.type)}` | {_cell(p.description)} |"
+              for p in PROGRAM_SETTINGS]
+    lines.append("")
+    return lines
 
 
 def _beta_note(func: ApiFunction) -> str | None:
@@ -1118,6 +1135,7 @@ def render_api_markdown(examples_dir: Path = EXAMPLES_DIR) -> str:
         *_custom_fields_section(),
         "",
         *_forms_section(),
+        *_program_settings_section(),
         "## Cache fields",
         "",
         "Keys of the table returned by `opensak.cache()`, `opensak.current()` "
@@ -1394,6 +1412,12 @@ def render_api_compact() -> str:
     for field in (*CACHE_FIELDS, CUSTOM_FIELD):
         lines.append(f"- `{field.name}` (`{field.type}`) — "
                      f"{_deprecated_comment(field.deprecated)}{_one_line(field.description)}")
+    lines += [
+        "",
+        "## Program settings (`opensak.program_settings()`)",
+        "",
+        *(f"- `{p.name}` (`{p.type}`) — {_one_line(p.description)}" for p in PROGRAM_SETTINGS),
+    ]
     lines.append("")
     lines += _compact_forms()
     lines += _compact_writes()
@@ -1526,6 +1550,10 @@ def render_lua_stub() -> str:
         "---@field permissions string[] The words of `Permissions`, lower-cased (\"none\" left out).",
         "---@field network string[] The hosts of `Network`.",
         "---@field file string? The macro file; nil for code not saved to a file.",
+        "",
+        "---The user's OpenSAK settings, from `opensak.program_settings()`.",
+        "---@class opensak.ProgramSettings",
+        *(f"---@field {p.name} {p.type} {p.description}" for p in PROGRAM_SETTINGS),
         "",
         "---Options of `opensak.move_caches()` and `opensak.copy_caches()`.",
         "---@class opensak.TransferOptions",

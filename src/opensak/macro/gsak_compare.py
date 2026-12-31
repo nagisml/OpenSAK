@@ -36,7 +36,7 @@ The sandbox keeps the Lua 5.4 `string`, `table`, `math`, `utf8` and `coroutine` 
 | DatabaseExists | ✅ | `database_exists()` |
 | DataSave / DataRestore | ✅ workaround | `settings.save/load` for small values, `macro_db()` + `sql_write` for tables |
 | Delete | ✅ | `delete(code)` or `delete(codes)`, e.g. `delete(codes())` for the active filter |
-| Elevation | ✅ partial | `elevation` field (metres); no conversion to the user's unit |
+| Elevation | ✅ partial | `elevation` field (metres); `program_settings().use_miles` tells the user's unit |
 | Export | ✅ partial | `export_file` / `export_gpx` (GPX/LOC/GGZ/KML), `export_poi` (Garmin GPI); CSV or HTML built in Lua and written with `write_text()` |
 | Filter | ✅ | `filter_profile(name)`, `profiles()` |
 | GarminApi | 🚫 | Opencaching.com is gone |
