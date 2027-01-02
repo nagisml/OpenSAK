@@ -6,9 +6,9 @@ never run from there: "Open example" first copies them into the user's
 macros folder, which macros may read by default, so relative paths such as
 the CSV next to an example resolve without any extra folder permission.
 
-A copy the user didn't edit follows the shipped version: refresh_examples(),
-run when OpenSAK starts, replaces it after an update (#1533). An edited copy
-is never touched; opening the example from the menu offers the original.
+The copies follow the shipped versions: refresh_examples(), run when OpenSAK
+starts, replaces a copy when OpenSAK ships a new version of it (#1533). If the
+user had edited it, that version is kept as a .bak file and the user is told.
 """
 
 from __future__ import annotations
@@ -19,14 +19,16 @@ import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 from opensak.macro.example_hashes import PAST_EXAMPLE_HASHES
 from opensak.macro.permissions import macros_dir
 
 logger = logging.getLogger(__name__)
 
-# The source_hash() of each copy as OpenSAK wrote it, by file name: a copy
-# that still has this hash was not edited (#1533).
+# The source_hash() of the shipped version each copy comes from, by file name
+# (#1533): a copy that still has this hash was not edited, and a shipped
+# example with another hash is a new version.
 INSTALLED_KEY = "macros.examples_installed"
 
 
@@ -96,7 +98,7 @@ def _installed_hashes() -> dict[str, str]:
 
 
 def _record_installed(hashes: dict[str, str]) -> None:
-    """Remember *hashes* (file name → source_hash()) as written by OpenSAK."""
+    """Remember *hashes* (file name → source_hash() of the shipped version)."""
     from opensak.settings_store import get_store
 
     before = _installed_hashes()
@@ -105,37 +107,71 @@ def _record_installed(hashes: dict[str, str]) -> None:
         get_store().set(INSTALLED_KEY, after)
 
 
-def refresh_examples() -> list[str]:
-    """Bring the copies in <macros>/examples up to date with the shipped
-    examples (#1533); returns the names of those replaced.
+def _outdated(name: str, have: str, shipped: str, recorded: Optional[str]) -> bool:
+    """True if OpenSAK ships another version of example *name* than the one
+    the user's copy (hashing to *have*) comes from."""
+    if have == shipped:
+        return False
+    past = PAST_EXAMPLE_HASHES.get(name, frozenset())
+    if have in past:
+        return True
+    if recorded is not None:
+        return recorded != shipped
+    # Edited before copies were recorded: which version it comes from is not
+    # known, unless there has only been this one.
+    return past != {shipped}
 
-    Only a copy that is exactly as OpenSAK once wrote it is replaced. An
-    edited copy, an example the user never opened, and the data files stay
-    as they are. A file that can't be read or written is logged and skipped.
+
+def _back_up(copy: Path) -> Path:
+    """Copy *copy* to a timestamped .bak next to it."""
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = copy.with_name(f"{copy.name}.{stamp}.bak")
+    shutil.copy2(copy, backup)
+    return backup
+
+
+def refresh_examples() -> dict[str, Optional[Path]]:
+    """Bring the copies in <macros>/examples up to date with the shipped
+    examples (#1533); returns the names of those replaced, each with the
+    backup of the user's edited version (None if it was not edited).
+
+    A copy is replaced once for each new version OpenSAK ships, so an edit
+    of the current version stays. An example the user never opened and the
+    data files are left alone. A file that can't be read or written is
+    logged and skipped, and tried again next time.
     """
     from opensak.macro.repository import _write_atomic
 
     recorded = _installed_hashes()
     current: dict[str, str] = {}
-    replaced = []
+    replaced: dict[str, Optional[Path]] = {}
     for name in list_examples():
         copy = _installed_dir() / name
         if not copy.is_file():
             continue
         try:
             shipped = _hash(_bundled(name))
-            have = _hash(copy)
-            if have != shipped:
-                if have != recorded.get(name) and have not in PAST_EXAMPLE_HASHES.get(name, ()):
-                    continue        # the user's own version
-                _write_atomic(copy, _bundled(name).read_bytes())
-                replaced.append(name)
+            try:
+                have = _hash(copy)
+            except UnicodeDecodeError:
+                have = ""               # edited, in another encoding
+            if _outdated(name, have, shipped, recorded.get(name)):
+                known = {recorded.get(name), *PAST_EXAMPLE_HASHES.get(name, ())}
+                backup = None if have in known else _back_up(copy)
+                try:
+                    _write_atomic(copy, _bundled(name).read_bytes())
+                except OSError:
+                    if backup is not None and copy.is_file():
+                        backup.unlink(missing_ok=True)      # nothing was replaced
+                    raise
+                replaced[name] = backup
             current[name] = shipped
         except (OSError, UnicodeDecodeError) as exc:
             logger.warning("example macro %s not updated: %s", name, exc)
     _record_installed(current)
-    if replaced:
-        logger.info("example macros updated: %s", ", ".join(replaced))
+    for name, backup in replaced.items():
+        logger.info("example macro %s updated%s", name,
+                    f", edited version kept as {backup.name}" if backup else "")
     return replaced
 
 

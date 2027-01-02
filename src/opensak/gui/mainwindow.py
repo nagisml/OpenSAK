@@ -3,6 +3,7 @@ src/opensak/gui/mainwindow.py — Main application window.
 """
 
 from __future__ import annotations
+from pathlib import Path
 import logging
 import time
 from typing import TYPE_CHECKING, Any, Optional, cast
@@ -1262,6 +1263,16 @@ class MainWindow(QMainWindow):
         )
         if text:
             QMessageBox.warning(self, tr("companion_notice_title"), text)
+
+    def show_example_macros_notice(self, backups: list[Path]) -> None:
+        """#1533: example macros the user had edited were replaced by a new
+        version at start-up; say where the edited versions are."""
+        box = QMessageBox(QMessageBox.Icon.Warning, tr("macro_title"), tr(
+            "macro_examples_updated_msg",
+            files="\n".join(b.name for b in backups), folder=str(backups[0].parent),
+        ), QMessageBox.StandardButton.Ok, self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.exec()
 
     def show_premigration_backup_notices(self) -> None:
         """

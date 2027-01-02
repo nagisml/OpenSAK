@@ -221,6 +221,7 @@ STRINGS: dict[str, str] = {
     "macro_example_changed_msg":    "Vaše kopie příkladu {name} se liší od verze dodávané s OpenSAK — upravili jste ji, nebo OpenSAK obsahuje novější verzi.\n\nObnovit originál? Vaše kopie zůstane vedle jako soubor .bak.",
     "macro_example_keep":           "Otevřít mou kopii",
     "macro_example_restore":        "Obnovit originál",
+    "macro_examples_updated_msg":   "OpenSAK obsahuje nové verze ukázkových maker, která jste upravili. Byla nahrazena novými verzemi.\n\nVaše upravené verze byly uloženy jako:\n{files}\n\nve složce:\n{folder}",
     "macro_done":                   "Makro dokončeno.",
     "macro_done_code":              "Makro dokončeno (kód ukončení {code}).",
     "macro_error":                  "Chyba makra: {msg}",

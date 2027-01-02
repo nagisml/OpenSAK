@@ -377,9 +377,9 @@ def main() -> None:
     logger.info("startup: checking legacy db (+%.2fs)", time.monotonic() - _startup_t0)
     _migrate_legacy_db()
 
-    # #1533: example macros the user opened but didn't edit follow the
-    # version shipped with this OpenSAK.
-    bootstrap.refresh_example_macros()
+    # #1533: the user's copies of the example macros follow the versions
+    # shipped with this OpenSAK; edited ones are backed up, with a notice.
+    example_backups = bootstrap.refresh_example_macros()
 
     # Initialiser database manager — åbner samme DB som sidst
     splash_msg(_tr("splash_loading_db"))
@@ -498,6 +498,8 @@ def main() -> None:
         startup_notices.append(
             lambda: window.show_settings_restore_notice(settings_restore_result)
         )
+    if example_backups:
+        startup_notices.append(lambda: window.show_example_macros_notice(example_backups))
     startup_notices.append(lambda: crash_report.show_previous_crash_notice(window))
 
     def _show_startup_notices():

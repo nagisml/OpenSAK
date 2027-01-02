@@ -221,6 +221,7 @@ STRINGS: dict[str, str] = {
     "macro_example_changed_msg":    "Ihre Kopie des Beispiels {name} weicht von der mit OpenSAK ausgelieferten ab – Sie haben sie bearbeitet, oder OpenSAK enthält eine neuere Version.\n\nOriginal wiederherstellen? Ihre Kopie bleibt daneben als .bak-Datei erhalten.",
     "macro_example_keep":           "Meine Kopie öffnen",
     "macro_example_restore":        "Original wiederherstellen",
+    "macro_examples_updated_msg":   "OpenSAK enthält neue Versionen von Beispielmakros, die Sie geändert hatten. Sie wurden durch die neuen Versionen ersetzt.\n\nIhre geänderten Versionen wurden gesichert als:\n{files}\n\nim Ordner:\n{folder}",
     "macro_done":                   "Makro beendet.",
     "macro_done_code":              "Makro beendet (Exit-Code {code}).",
     "macro_error":                  "Makrofehler: {msg}",
