@@ -5,17 +5,29 @@ The examples live in macros/examples (bundled by opensak.spec). They are
 never run from there: "Open example" first copies them into the user's
 macros folder, which macros may read by default, so relative paths such as
 the CSV next to an example resolve without any extra folder permission.
+
+A copy the user didn't edit follows the shipped version: refresh_examples(),
+run when OpenSAK starts, replaces it after an update (#1533). An edited copy
+is never touched; opening the example from the menu offers the original.
 """
 
 from __future__ import annotations
 
 import functools
+import logging
 import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
 
+from opensak.macro.example_hashes import PAST_EXAMPLE_HASHES
 from opensak.macro.permissions import macros_dir
+
+logger = logging.getLogger(__name__)
+
+# The source_hash() of each copy as OpenSAK wrote it, by file name: a copy
+# that still has this hash was not edited (#1533).
+INSTALLED_KEY = "macros.examples_installed"
 
 
 def bundled_examples_dir() -> Path:
@@ -70,6 +82,63 @@ def example_differs(name: str) -> bool:
         return False
 
 
+def _hash(path: Path) -> str:
+    from opensak.macro.db_access import read_macro_source, source_hash
+
+    return source_hash(read_macro_source(path))
+
+
+def _installed_hashes() -> dict[str, str]:
+    from opensak.settings_store import get_store
+
+    stored = get_store().get(INSTALLED_KEY)
+    return dict(stored) if isinstance(stored, dict) else {}
+
+
+def _record_installed(hashes: dict[str, str]) -> None:
+    """Remember *hashes* (file name → source_hash()) as written by OpenSAK."""
+    from opensak.settings_store import get_store
+
+    before = _installed_hashes()
+    after = {**before, **hashes}
+    if after != before:
+        get_store().set(INSTALLED_KEY, after)
+
+
+def refresh_examples() -> list[str]:
+    """Bring the copies in <macros>/examples up to date with the shipped
+    examples (#1533); returns the names of those replaced.
+
+    Only a copy that is exactly as OpenSAK once wrote it is replaced. An
+    edited copy, an example the user never opened, and the data files stay
+    as they are. A file that can't be read or written is logged and skipped.
+    """
+    from opensak.macro.repository import _write_atomic
+
+    recorded = _installed_hashes()
+    current: dict[str, str] = {}
+    replaced = []
+    for name in list_examples():
+        copy = _installed_dir() / name
+        if not copy.is_file():
+            continue
+        try:
+            shipped = _hash(_bundled(name))
+            have = _hash(copy)
+            if have != shipped:
+                if have != recorded.get(name) and have not in PAST_EXAMPLE_HASHES.get(name, ()):
+                    continue        # the user's own version
+                _write_atomic(copy, _bundled(name).read_bytes())
+                replaced.append(name)
+            current[name] = shipped
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("example macro %s not updated: %s", name, exc)
+    _record_installed(current)
+    if replaced:
+        logger.info("example macros updated: %s", ", ".join(replaced))
+    return replaced
+
+
 def install_example(name: str, restore: bool = False) -> Path:
     """Copy example *name* and the data files the examples use (everything
     that is not a .lua) into <macros>/examples and return the copied macro.
@@ -92,4 +161,6 @@ def install_example(name: str, restore: bool = False) -> Path:
         target = target_dir / file.name
         if not target.exists():
             shutil.copy2(file, target)
+            if file == source:
+                _record_installed({name: _hash(target)})
     return target_dir / name

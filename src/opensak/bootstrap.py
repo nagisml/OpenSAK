@@ -115,6 +115,20 @@ def migrate_legacy_db() -> None:
             logger.info("Deleted empty %s", legacy.name)
 
 
+def refresh_example_macros() -> None:
+    """#1533: update the example macros in the user's macros folder that were
+    not edited. GUI only: it writes the settings, and a headless run may
+    start while OpenSAK is open. Never stops the start-up."""
+    from opensak.utils import flags
+    if not flags.lua_macros:
+        return
+    try:
+        from opensak.macro.examples import refresh_examples
+        refresh_examples()
+    except Exception:
+        logger.exception("startup: could not update the example macros")
+
+
 def init_headless() -> Path:
     """Everything a headless command needs before it touches a database:
     the log, settings, language and the legacy database name. Opens no

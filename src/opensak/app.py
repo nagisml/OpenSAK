@@ -377,6 +377,10 @@ def main() -> None:
     logger.info("startup: checking legacy db (+%.2fs)", time.monotonic() - _startup_t0)
     _migrate_legacy_db()
 
+    # #1533: example macros the user opened but didn't edit follow the
+    # version shipped with this OpenSAK.
+    bootstrap.refresh_example_macros()
+
     # Initialiser database manager — åbner samme DB som sidst
     splash_msg(_tr("splash_loading_db"))
     logger.info("startup: loading database (+%.2fs)", time.monotonic() - _startup_t0)
