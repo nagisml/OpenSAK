@@ -162,14 +162,14 @@ If you'd rather scroll than switch tabs, pick another format in the toolbar or u
 | Format | Shows |
 |---|---|
 | **Tabs and map** | the tabs next to the map (default) |
-| **All details** | everything on one page in two columns: details, attributes, description, hint, waypoints and trackables on the left; map, notes and logs on the right |
+| **All details** | everything on one page in two columns: details, attributes, description, hint, waypoints, trackables, user data and custom fields on the left; map, notes and logs on the right |
 | **Map only** | the map across the full width |
 | **Description only** | the cache description |
 | **Full logs** / **Short logs** | all logs, with or without their text |
 | **Waypoints** | a table of the child waypoints with their distance from the cache |
 | **Cache list only** | nothing: the cache list uses the whole window |
 
-HTML in your personal notes is shown formatted in **All details**, including images on your own computer (`<img src="file:///C:/Pictures/solution.png">`). To edit a note, switch to **Tabs and map**.
+HTML in your personal notes is shown formatted in **All details**, including images on your own computer (`<img src="file:///C:/Pictures/solution.png">`). To edit a note, switch to **Tabs and map**. User data and custom fields without a value are left out.
 
 ---
 

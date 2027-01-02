@@ -115,6 +115,17 @@ def log_day(log: Log, found_date: Optional[datetime], dnf_date: Optional[datetim
     )
 
 
+def load_custom_values(gc_code: str | None) -> custom_fields.Values:
+    """The custom fields of the active database with *gc_code*'s values;
+    empty when there are none or they can't be read."""
+    if flags.companion_db and gc_code:
+        try:
+            return custom_fields.active_values(codes=[gc_code])
+        except Exception:
+            logger.warning("custom values of %s not loaded", gc_code, exc_info=True)
+    return custom_fields.EMPTY_VALUES
+
+
 def attribute_name(attr: Attribute) -> str:
     """Issue #1445: the attribute's name in the UI language, looked up by
     its Groundspeak id — the name stored from the GPX file is English.
@@ -896,12 +907,7 @@ class CacheDetailPanel(QWidget):
         the tab is hidden while the database has none. A boolean field is a
         check box that saves a change straight away (#1241), unless its
         value comes from an expression."""
-        values = custom_fields.EMPTY_VALUES
-        if flags.companion_db and gc_code:
-            try:
-                values = custom_fields.active_values(codes=[gc_code])
-            except Exception:
-                logger.warning("detail panel: custom values not loaded", exc_info=True)
+        values = load_custom_values(gc_code)
         self._clear_custom()
         self._tabs.setTabVisible(self._custom_tab, bool(values.fields))
         if not gc_code or not values.fields:

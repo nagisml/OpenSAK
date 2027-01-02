@@ -25,9 +25,10 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QTextBrowser, QVBoxLayout, QWidget
 
+from opensak.db import custom_fields
 from opensak.db.models import Cache
 from opensak.gui._headless import webengine_disabled
-from opensak.gui.cache_detail import _DescWebPage
+from opensak.gui.cache_detail import _DescWebPage, load_custom_values
 from opensak.gui.settings import SPLIT_FULL
 from opensak.gui.split_page import (
     IMAGE_TYPES, MAP_SLOT_ID, SPLIT_HOST, SplitPage, build_page, empty_page,
@@ -140,6 +141,12 @@ class SplitView(QWidget):
         self._cache = None
         self._render()
 
+    def refresh_custom(self, gc_code: str) -> None:
+        """A custom value of *gc_code* was changed in the cache list."""
+        if (self._format == SPLIT_FULL and self._cache is not None
+                and self._cache.gc_code == gc_code):
+            self._render()
+
     def _render(self) -> None:
         if self._format is None:
             return
@@ -147,7 +154,10 @@ class SplitView(QWidget):
         if self._cache is None:
             page = empty_page()
         else:
-            page = build_page(self._cache, self._format, map_slot=self._map is not None)
+            custom = (load_custom_values(self._cache.gc_code)
+                      if self._format == SPLIT_FULL else custom_fields.EMPTY_VALUES)
+            page = build_page(self._cache, self._format,
+                              map_slot=self._map is not None, custom=custom)
             key = (self._cache.gc_code, self._format)
         # The same cache again (found status changed, say): keep the place.
         same = key is not None and key == self._shown_key and self._page is not None

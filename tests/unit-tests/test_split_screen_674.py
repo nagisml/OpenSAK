@@ -9,12 +9,14 @@ pytest.importorskip("pytestqt")
 
 from PySide6.QtCore import QUrl
 
+from opensak.db import companion, custom_fields
 from opensak.db.models import Attribute, Cache, Log, UserNote, Waypoint
 from opensak.gui import split_page
 from opensak.gui.mainwindow import MainWindow
 from opensak.gui.settings import SPLIT_FORMATS, get_settings
 from opensak.gui.split_page import MAP_SLOT_ID, build_page, local_image_path
 from opensak.gui.split_view import _PageHandler
+from opensak.utils import flags
 
 
 def _cache(**kw) -> Cache:
@@ -52,6 +54,33 @@ def test_full_page_has_every_section_in_two_columns():
     body = page[page.index("<body>"):]
     positions = [body.index(text) for text in order]
     assert positions == sorted(positions)
+
+
+def _custom_values() -> custom_fields.Values:
+    """Solved (boolean), Rating (number) and the empty Remark of GC674."""
+    defined = tuple(
+        custom_fields.Field(field_id=name.lower(), name=name, type=type_)
+        for name, type_ in (("Solved", "boolean"), ("Rating", "real"), ("Remark", "string")))
+    return custom_fields.Values(defined, {"GC674": (1, 4.5, None) * 2})
+
+
+def test_user_data_and_custom_fields_end_the_left_column():
+    cache = _cache(user_data_2="Zug <b>", user_data_3="  ")
+    page = build_page(cache, "full", map_slot=True, custom=_custom_values()).html
+    body = page[page.index("<body>"):]
+    order = ["Under the big stone", "<h2>User data</h2>",
+             "<th>User data 2:</th><td>Zug &lt;b&gt;</td>", "<h2>Custom fields</h2>",
+             "<th>Solved:</th><td>Yes</td>", "<th>Rating:</th><td>4.5</td>",
+             f'id="{MAP_SLOT_ID}"']
+    positions = [body.index(text) for text in order]
+    assert positions == sorted(positions)
+    for empty in ("User data 1", "User data 3", "User data 4", "Remark"):
+        assert empty not in body
+
+
+def test_no_heading_without_user_data_or_custom_values():
+    page = build_page(_cache(), "full").html
+    assert "User data" not in page and "Custom fields" not in page
 
 
 def test_no_map_slot_without_a_map():
@@ -242,6 +271,24 @@ def test_switching_shows_a_note_edited_in_the_tabs(make_window):
     win._detail_panel._save_note()
     win._set_split_format("full")
     assert "Edited note" in win._split_view._handler.page.html
+
+
+def test_full_view_follows_a_custom_field_changed_in_the_list(
+        make_window, tmp_path, monkeypatch):
+    monkeypatch.setattr(flags, "companion_db", True)
+    companion.reset()
+    custom_fields.changed()
+    try:
+        custom_fields.define_field(tmp_path / "split.db", "Solved", "boolean", default="0")
+        win = make_window()
+        win._set_split_format("full")
+        _select(win)
+        assert "<th>Solved:</th><td>No</td>" in win._split_view._handler.page.html
+        custom_fields.write_active_values("GC674", {"Solved": True})
+        win._cache_table.custom_value_changed.emit("GC674")
+        assert "<th>Solved:</th><td>Yes</td>" in win._split_view._handler.page.html
+    finally:
+        companion.reset()
 
 
 def test_map_moves_to_the_full_view_and_back(make_window):

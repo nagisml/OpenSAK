@@ -98,6 +98,7 @@ STRINGS: dict[str, str] = {
     "split_format_logs":            "Úplné logy",
     "split_format_logs_short":      "Krátké logy",
     "split_format_list":            "Pouze seznam keší",
+    "split_user_data":              "Uživatelská data",
     "map_popout_title":             "OpenSAK — Mapa",
 
     # Tools menu

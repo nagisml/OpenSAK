@@ -422,6 +422,7 @@ class MainWindow(QMainWindow):
         self._split_view = SplitView()
         self._detail_panel.cache_shown.connect(self._split_view.show_cache)
         self._detail_panel.cleared.connect(self._split_view.clear)
+        self._cache_table.custom_value_changed.connect(self._split_view.refresh_custom)
         self._bottom_stack = QStackedWidget()
         self._bottom_stack.addWidget(self._bottom_splitter)
         self._bottom_stack.addWidget(self._split_view)

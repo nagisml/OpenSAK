@@ -37,11 +37,13 @@ from PySide6.QtCore import QBuffer, QIODevice
 from PySide6.QtGui import QImage, QPixmap
 
 from opensak.coords import format_coords
+from opensak.db import custom_fields
 from opensak.db.models import Cache, Log, Waypoint
 from opensak.geodesy import bearing, bearing_direction, distance_km
 from opensak.gui.cache_detail import (
     _convert_markdown_links, _format_date, attribute_name, log_day,
 )
+from opensak.gui.custom_field_format import format_value as format_custom_value
 from opensak.gui.date_format import format_date
 from opensak.gui.icon_provider import (
     cache_icon_status, get_attribute_image, get_cache_type_pixmap_composite,
@@ -112,6 +114,10 @@ h2 { font-size: 1em; margin: 12px 0 6px; padding: 3px 8px;
 table.wps { border-collapse: collapse; }
 table.wps th, table.wps td { border: 1px solid #bbb; padding: 3px 6px;
                              text-align: left; vertical-align: top; }
+table.values th { font-weight: normal; text-align: left; vertical-align: top;
+                  padding: 1px 12px 1px 0; color: #666;
+                  min-width: 9em; overflow-wrap: break-word; }
+table.values td { padding: 1px 0; white-space: pre-wrap; vertical-align: top; }
 summary { cursor: pointer; color: #1565c0; }
 details:not([open]) .when-open, details[open] .when-closed,
 details[open] + .cipher { display: none; }
@@ -128,9 +134,11 @@ class SplitPage:
     images: list[Path] = field(default_factory=list)
 
 
-def build_page(cache: Cache, fmt: str, *, map_slot: bool = False) -> SplitPage:
+def build_page(cache: Cache, fmt: str, *, map_slot: bool = False,
+               custom: custom_fields.Values = custom_fields.EMPTY_VALUES) -> SplitPage:
     """The page for *cache* in split-screen format *fmt*. *map_slot* leaves
-    room for the live map at the top right of the full view."""
+    room for the live map at the top right of the full view, which also
+    shows the cache's *custom* field values."""
     images: list[Path] = []
     if fmt == SPLIT_FULL:
         slot = f'<div id="{MAP_SLOT_ID}"></div>' if map_slot else ""
@@ -138,6 +146,7 @@ def build_page(cache: Cache, fmt: str, *, map_slot: bool = False) -> SplitPage:
             '<div class="cols"><div>'
             + _header(cache) + _attributes(cache) + _description_section(cache)
             + _hint(cache) + _waypoints(cache, hide_empty=True) + _trackables(cache)
+            + _user_data(cache) + _custom_fields(cache, custom)
             + "</div><div>" + slot + _note(cache, images) + _logs(cache)
             + "</div></div>"
         )
@@ -386,6 +395,29 @@ def _trackables(cache: Cache) -> str:
         ref = f" ({_link(f'https://coord.info/{t.ref}', t.ref)})" if t.ref else ""
         rows.append(f"<div>🐛 {_e(t.name or '?')}{ref}</div>")
     return _section(tr("detail_tab_trackables_count", count=len(items)), "".join(rows))
+
+
+def _value_list(title: str, values: Iterable[tuple[str, str]]) -> str:
+    """One "name: value" line each; empty values are left out, as in GSAK."""
+    rows = "".join(f"<tr><th>{_e(name)}:</th><td>{_e(value)}</td></tr>"
+                   for name, value in values if value.strip())
+    return _section(title, f'<table class="values">{rows}</table>') if rows else ""
+
+
+def _user_data(cache: Cache) -> str:
+    return _value_list(tr("split_user_data"), (
+        (tr("col_user_data_1"), cache.user_data_1 or ""),
+        (tr("col_user_data_2"), cache.user_data_2 or ""),
+        (tr("col_user_data_3"), cache.user_data_3 or ""),
+        (tr("col_user_data_4"), cache.user_data_4 or ""),
+    ))
+
+
+def _custom_fields(cache: Cache, values: custom_fields.Values) -> str:
+    return _value_list(tr("wp_tab_custom"), (
+        (f.name, format_custom_value(f, values.display(cache.gc_code, f.name),
+                                     values.by_expression(f.name), grid=False))
+        for f in values.fields))
 
 
 def _note(cache: Cache, images: list[Path]) -> str:

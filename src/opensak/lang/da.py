@@ -98,6 +98,7 @@ STRINGS: dict[str, str] = {
     "split_format_logs":            "Fulde logs",
     "split_format_logs_short":      "Korte logs",
     "split_format_list":            "Kun cacheliste",
+    "split_user_data":              "Brugerdata",
     "map_popout_title":             "OpenSAK — Kort",
 
     # Funktioner-menu
